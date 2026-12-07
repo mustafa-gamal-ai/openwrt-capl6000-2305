@@ -113,7 +113,11 @@ say "download"
 make -j"$(nproc)" download || fail "make download failed"
 
 say "build"
-time make -j"$(nproc)" || fail "the build failed; the compiler error is in this log"
+if ! time make -j"$(nproc)"; then
+	say "world failed; re-running the install phase verbosely so the error is visible"
+	make package/install V=s || true
+	fail "the build failed; the error is above"
+fi
 
 say "collect and verify"
 BIN="$OWRT/bin/targets/ath79/generic"
