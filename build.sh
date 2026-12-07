@@ -168,3 +168,5 @@ cp "$INITRAMFS" "$SYSUPGRADE" "$OUT/"
 cat "$OUT/build-info.txt"
 
 say "done"
+say "installer image"
+bash "$REPO_DIR/installer.sh"
