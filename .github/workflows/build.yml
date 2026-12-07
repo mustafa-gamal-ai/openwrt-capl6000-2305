@@ -8,19 +8,43 @@ on:
 permissions:
   contents: read
 
+# Two pushes building at once compete for the same repository state and the
+# same Actions minutes. Queue them instead of running them in parallel.
+concurrency:
+  group: build-capl6000-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: ubuntu-22.04
     timeout-minutes: 350
     steps:
       - uses: actions/checkout@v4
+
       - name: Build images
         run: bash build.sh
+
+      # Only on success: a half-built run must not publish an artifact that
+      # looks like a firmware image. if-no-files-found: error means a green
+      # run without the images is impossible.
       - name: Upload images
-        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: capl6000-openwrt-23.05.6
-          path: out/
-          if-no-files-found: warn
+          path: |
+            out/*.bin
+            out/checksums.txt
+            out/build-info.txt
+          if-no-files-found: error
           retention-days: 30
+
+      # Always: build.sh tees everything into out/build.log, so a red run
+      # leaves the compiler error or the config diagnosis behind.
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: capl6000-build-log
+          path: out/build.log
+          if-no-files-found: warn
+          retention-days: 14
