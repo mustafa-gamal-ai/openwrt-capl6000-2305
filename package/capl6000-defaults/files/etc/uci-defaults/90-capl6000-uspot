@@ -1,0 +1,18 @@
+#!/bin/sh
+# CAPL-6000: the client facing network interface is 'lan', whose device is
+# br-lan. uspot reads network.<interface>.device and passes that name to the
+# ratelimit daemon, so this must match what netifd has up.
+# Only touches uspot sections that exist and have no interface set.
+
+[ -f /etc/config/uspot ] || exit 0
+
+n=0
+while uci -q get "uspot.@uspot[$n]" >/dev/null 2>&1; do
+	if [ -z "$(uci -q get "uspot.@uspot[$n].interface")" ]; then
+		uci -q set "uspot.@uspot[$n].interface=lan"
+	fi
+	n=$((n + 1))
+done
+
+uci -q commit uspot
+exit 0

@@ -1,0 +1,391 @@
+diff --git a/target/linux/ath79/config-5.15 b/target/linux/ath79/config-5.15
+index ce987c5..547d21d 100644
+--- a/target/linux/ath79/config-5.15
++++ b/target/linux/ath79/config-5.15
+@@ -127,6 +127,7 @@ CONFIG_MTD_PARSER_CYBERTAN=y
+ CONFIG_MTD_PHYSMAP=y
+ CONFIG_MTD_SPI_NOR=y
+ CONFIG_MTD_SPLIT_ELF_FW=y
++CONFIG_MTD_SPLIT_HANBIT_FW=y
+ CONFIG_MTD_SPLIT_LZMA_FW=y
+ CONFIG_MTD_SPLIT_SEAMA_FW=y
+ CONFIG_MTD_SPLIT_TPLINK_FW=y
+diff --git a/target/linux/ath79/dts/ar7241_hanbit_capl-6000.dts b/target/linux/ath79/dts/ar7241_hanbit_capl-6000.dts
+new file mode 100644
+index 0000000..985fcaa
+--- /dev/null
++++ b/target/linux/ath79/dts/ar7241_hanbit_capl-6000.dts
+@@ -0,0 +1,156 @@
++// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
++
++/dts-v1/;
++
++#include <dt-bindings/gpio/gpio.h>
++#include <dt-bindings/input/input.h>
++
++#include "ar7241.dtsi"
++
++/ {
++	compatible = "hanbit,capl-6000", "qca,ar7241";
++	model = "Hanbit Electronics CAPL-6000";
++
++	aliases {
++		led-boot = &led_system;
++		led-failsafe = &led_system;
++		led-running = &led_system;
++		led-upgrade = &led_system;
++		label-mac-device = &eth0;
++	};
++
++	keys {
++		compatible = "gpio-keys-polled";
++		poll-interval = <20>;
++
++		reset {
++			label = "reset";
++			linux,code = <KEY_RESTART>;
++			gpios = <&gpio 12 GPIO_ACTIVE_LOW>;
++			debounce-interval = <60>;
++		};
++	};
++
++	leds {
++		compatible = "gpio-leds";
++
++		led_system: system {
++			label = "hanbit:green:system";
++			gpios = <&gpio 1 GPIO_ACTIVE_LOW>;
++		};
++	};
++
++	ath9k-leds {
++		compatible = "gpio-leds";
++
++		wlan {
++			label = "hanbit:green:wlan";
++			gpios = <&ath9k 0 GPIO_ACTIVE_LOW>;
++			linux,default-trigger = "phy0tpt";
++		};
++	};
++};
++
++&usb {
++	status = "okay";
++};
++
++&usb_phy {
++	status = "okay";
++};
++
++&spi {
++	status = "okay";
++
++	flash@0 {
++		compatible = "jedec,spi-nor";
++		reg = <0>;
++		spi-max-frequency = <25000000>;
++
++		partitions {
++			compatible = "fixed-partitions";
++			#address-cells = <1>;
++			#size-cells = <1>;
++
++			partition@0 {
++				label = "u-boot";
++				reg = <0x000000 0x040000>;
++				read-only;
++			};
++
++			partition@40000 {
++				label = "u-boot-env";
++				reg = <0x040000 0x010000>;
++			};
++
++			partition@50000 {
++				compatible = "hanbit,firmware";
++				label = "firmware";
++				reg = <0x050000 0xee0000>;
++			};
++
++			partition@f30000 {
++				label = "sysconf";
++				reg = <0xf30000 0x0a0000>;
++				read-only;
++			};
++
++			partition@fd0000 {
++				label = "NVRAM";
++				reg = <0xfd0000 0x020000>;
++				read-only;
++			};
++
++			art: partition@ff0000 {
++				label = "art";
++				reg = <0xff0000 0x010000>;
++				read-only;
++			};
++		};
++	};
++};
++
++&pcie {
++	status = "okay";
++
++	ath9k: wifi@0,0 {
++		compatible = "pci168c,002e";
++		reg = <0x0000 0 0 0 0>;
++		qca,no-eeprom;
++		#gpio-cells = <2>;
++		gpio-controller;
++	};
++};
++
++&eth0 {
++	status = "okay";
++
++	nvmem-cells = <&macaddr_art_110c>;
++	nvmem-cell-names = "mac-address";
++};
++
++&eth1 {
++	status = "okay";
++
++	nvmem-cells = <&macaddr_art_110c>;
++	nvmem-cell-names = "mac-address";
++	mac-address-increment = <1>;
++};
++
++&gpio {
++	status = "okay";
++};
++
++&uart {
++	status = "okay";
++};
++
++&art {
++	compatible = "nvmem-cells";
++	#address-cells = <1>;
++	#size-cells = <1>;
++
++	macaddr_art_110c: macaddr@110c {
++		reg = <0x110c 0x6>;
++	};
++};
+diff --git a/target/linux/ath79/generic/base-files/etc/board.d/02_network b/target/linux/ath79/generic/base-files/etc/board.d/02_network
+index 0225d96..bf4865c 100644
+--- a/target/linux/ath79/generic/base-files/etc/board.d/02_network
++++ b/target/linux/ath79/generic/base-files/etc/board.d/02_network
+@@ -195,6 +195,7 @@ ath79_setup_interfaces()
+ 		;;
+ 	buffalo,wzr-600dhp|\
+ 	buffalo,wzr-hp-ag300h|\
++	hanbit,capl-6000|\
+ 	tplink,archer-c25-v1|\
+ 	tplink,archer-c60-v1|\
+ 	tplink,archer-c60-v2|\
+diff --git a/target/linux/ath79/generic/base-files/etc/hotplug.d/firmware/10-ath9k-eeprom b/target/linux/ath79/generic/base-files/etc/hotplug.d/firmware/10-ath9k-eeprom
+index f4c2b26..dea722b 100644
+--- a/target/linux/ath79/generic/base-files/etc/hotplug.d/firmware/10-ath9k-eeprom
++++ b/target/linux/ath79/generic/base-files/etc/hotplug.d/firmware/10-ath9k-eeprom
+@@ -97,6 +97,9 @@ case "$FIRMWARE" in
+ 		caldata_extract "art" 0x5000 0x440
+ 		ath9k_patch_mac $(macaddr_add $(mtd_get_mac_text "mac" 0x18) 1)
+ 		;;
++	hanbit,capl-6000)
++		caldata_extract "art" 0x1000 0x1000
++		;;
+ 	enterasys,ws-ap3705i)
+ 		caldata_extract "calibrate" 0x5000 0x440
+ 		ath9k_patch_mac $(mtd_get_mac_ascii u-boot-env0 RADIOADDR0)
+diff --git a/target/linux/ath79/image/generic.mk b/target/linux/ath79/image/generic.mk
+index d242bf9..5034971 100644
+--- a/target/linux/ath79/image/generic.mk
++++ b/target/linux/ath79/image/generic.mk
+@@ -1615,6 +1615,27 @@ define Device/hak5_wifi-pineapple-nano
+ endef
+ TARGET_DEVICES += hak5_wifi-pineapple-nano
+ 
++define Build/mkhbeimage
++	mv $@ $@.orig
++	$(TOPDIR)/scripts/mkhbeimage.py --no-padding $@.orig $(1) $(2) $@
++	rm -rf $@.orig
++endef
++
++define Device/hanbit_capl-6000
++  SOC := ar7241
++  DEVICE_VENDOR := Hanbit Electronics
++  DEVICE_MODEL := CAPL-6000
++  DEVICE_PACKAGES := kmod-usb-core kmod-usb2 kmod-usb-storage
++  IMAGE_SIZE := 15232k
++  KERNEL := kernel-bin | append-dtb | lzma -d20 | uImage lzma
++  KERNEL_INITRAMFS := $$(KERNEL) | mkhbeimage | check-size $$(IMAGE_SIZE)
++  IMAGES := sysupgrade.bin
++  IMAGE/sysupgrade.bin := append-kernel | mkhbeimage $$$$(IMAGE_ROOTFS) | check-size $$$$(IMAGE_SIZE) | pad-rootfs | append-metadata
++  DEVICE_DTS := ar7241_hanbit_capl-6000
++  SUPPORTED_DEVICES += hanbit,capl-6000
++endef
++TARGET_DEVICES += hanbit_capl-6000
++
+ define Device/hiwifi_hc6361
+   SOC := ar9331
+   DEVICE_VENDOR := HiWiFi
+diff --git a/target/linux/generic/files/drivers/mtd/mtdsplit/Kconfig b/target/linux/generic/files/drivers/mtd/mtdsplit/Kconfig
+index f1864d8..6bf8a24 100644
+--- a/target/linux/generic/files/drivers/mtd/mtdsplit/Kconfig
++++ b/target/linux/generic/files/drivers/mtd/mtdsplit/Kconfig
+@@ -105,3 +105,12 @@ config MTD_SPLIT_H3C_VFS
+ 	bool "Parser finding rootfs appended to H3C VFS"
+ 	depends on MTD_SPLIT_SUPPORT
+ 	select MTD_SPLIT
++
++config MTD_SPLIT_HANBIT_FW
++	bool "Hanbit Electronics (HBE) firmware parser"
++	depends on MTD_SPLIT_SUPPORT
++	select MTD_SPLIT
++	help
++	  This parser splits the firmware partition of Hanbit Electronics
++	  devices (LG U+ CAPL-6000) into kernel and rootfs using the HBE
++	  header at the start of the partition.
+diff --git a/target/linux/generic/files/drivers/mtd/mtdsplit/Makefile b/target/linux/generic/files/drivers/mtd/mtdsplit/Makefile
+index a969c33..34bc70b 100644
+--- a/target/linux/generic/files/drivers/mtd/mtdsplit/Makefile
++++ b/target/linux/generic/files/drivers/mtd/mtdsplit/Makefile
+@@ -16,3 +16,4 @@ obj-$(CONFIG_MTD_SPLIT_MINOR_FW) += mtdsplit_minor.o
+ obj-$(CONFIG_MTD_SPLIT_JIMAGE_FW) += mtdsplit_jimage.o
+ obj-$(CONFIG_MTD_SPLIT_ELF_FW) += mtdsplit_elf.o
+ obj-$(CONFIG_MTD_SPLIT_H3C_VFS) += mtdsplit_h3c_vfs.o
++obj-$(CONFIG_MTD_SPLIT_HANBIT_FW) += mtdsplit_hanbit.o
+diff --git a/target/linux/generic/files/drivers/mtd/mtdsplit/mtdsplit_hanbit.c b/target/linux/generic/files/drivers/mtd/mtdsplit/mtdsplit_hanbit.c
+new file mode 100644
+index 0000000..951a41b
+--- /dev/null
++++ b/target/linux/generic/files/drivers/mtd/mtdsplit/mtdsplit_hanbit.c
+@@ -0,0 +1,127 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Copyright (C) 2020 Yoonji Park <koreapyj@dcmys.kr>
++ *
++ * Hanbit Electronics "HBE" firmware parser, as used by the LG U+ CAPL-6000
++ * (AR7241). The firmware partition holds a 256 byte big endian header
++ * followed by the kernel and, for sysupgrade images, the root filesystem.
++ */
++
++#define pr_fmt(fmt)	KBUILD_MODNAME ": " fmt
++
++#include <linux/module.h>
++#include <linux/init.h>
++#include <linux/kernel.h>
++#include <linux/slab.h>
++#include <linux/mtd/mtd.h>
++#include <linux/mtd/partitions.h>
++#include <linux/byteorder/generic.h>
++#include <linux/of.h>
++
++#include "mtdsplit.h"
++
++#define HANBIT_NR_PARTS		2
++#define HANBIT_HDR_LEN		256
++#define HANBIT_MAGIC		0x13972174
++
++struct hanbit_fw_header {
++	__be32		magic;			/* 0x13972174 */
++	__be32		kernel_ofs;		/* always HANBIT_HDR_LEN */
++	__be32		rootfs_ofs;		/* 0 when the image has no rootfs */
++	u8		version_major;
++	u8		version_minor;
++	u8		version_build;
++	u8		version_revision;
++	__be32		created_at;		/* build time, unix epoch */
++	__be32		kernel_len;		/* kernel region length */
++	__be32		usrfs_ofs;		/* unused by OpenWrt */
++	__be32		fw_length;		/* kernel_ofs + kernel_len */
++	__be32		fw_crc32;		/* crc32 of [kernel_ofs, fw_length) */
++	u8		unk1[4];
++	u8		unk2[8];
++	char		fw_name[64];
++	char		hw_name[48];
++	u8		unk3[8];
++	u8		unk4[32];
++	u8		unk5[56];
++} __packed;
++
++static int mtdsplit_parse_hanbit(struct mtd_info *master,
++				 const struct mtd_partition **pparts,
++				 struct mtd_part_parser_data *data)
++{
++	struct hanbit_fw_header hdr;
++	size_t hdr_len, retlen, kernel_size, rootfs_offset;
++	struct mtd_partition *parts;
++	int err;
++
++	BUILD_BUG_ON(sizeof(hdr) != HANBIT_HDR_LEN);
++
++	hdr_len = sizeof(hdr);
++	err = mtd_read(master, 0, hdr_len, &retlen, (void *)&hdr);
++	if (err)
++		return err;
++
++	if (retlen != hdr_len)
++		return -EIO;
++
++	if (be32_to_cpu(hdr.magic) != HANBIT_MAGIC)
++		return -EINVAL;
++
++	/* the bootloader loads the kernel right behind the header */
++	if (be32_to_cpu(hdr.kernel_ofs) != hdr_len)
++		return -EINVAL;
++
++	kernel_size = hdr_len + be32_to_cpu(hdr.kernel_len);
++	rootfs_offset = be32_to_cpu(hdr.rootfs_ofs);
++
++	/* kernel-only images (initramfs) carry no rootfs offset */
++	if (!rootfs_offset)
++		return -EINVAL;
++
++	if (kernel_size > master->size || rootfs_offset >= master->size ||
++	    rootfs_offset < kernel_size)
++		return -EINVAL;
++
++	err = mtd_check_rootfs_magic(master, rootfs_offset, NULL);
++	if (err)
++		return err;
++
++	parts = kcalloc(HANBIT_NR_PARTS, sizeof(*parts), GFP_KERNEL);
++	if (!parts)
++		return -ENOMEM;
++
++	parts[0].name = KERNEL_PART_NAME;
++	parts[0].offset = 0;
++	parts[0].size = kernel_size;
++
++	parts[1].name = ROOTFS_PART_NAME;
++	parts[1].offset = rootfs_offset;
++	parts[1].size = master->size - rootfs_offset;
++
++	*pparts = parts;
++
++	return HANBIT_NR_PARTS;
++}
++
++static const struct of_device_id mtdsplit_hanbit_of_match_table[] = {
++	{ .compatible = "hanbit,firmware" },
++	{},
++};
++
++static struct mtd_part_parser mtdsplit_hanbit_parser = {
++	.owner = THIS_MODULE,
++	.name = "hanbit-fw",
++	.of_match_table = mtdsplit_hanbit_of_match_table,
++	.parse_fn = mtdsplit_parse_hanbit,
++	.type = MTD_PARSER_TYPE_FIRMWARE,
++};
++
++static int __init mtdsplit_hanbit_init(void)
++{
++	register_mtd_parser(&mtdsplit_hanbit_parser);
++
++	return 0;
++}
++
++subsys_initcall(mtdsplit_hanbit_init);
