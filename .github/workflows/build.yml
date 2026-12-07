@@ -1,0 +1,26 @@
+name: build-capl6000
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build images
+        run: bash build.sh
+      - name: Upload images
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: capl6000-openwrt-23.05.6
+          path: out/
+          if-no-files-found: warn
+          retention-days: 30
