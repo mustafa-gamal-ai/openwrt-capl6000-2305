@@ -10,7 +10,11 @@
 # missing it prints what the build system knows about the reason: the
 # package's Depends line and the current value of each @-condition in it.
 #
-# Exit status: 0 when every =y line survived, 1 otherwise.
+# It also refuses a config in which two packages that provide the same file are
+# both selected: defconfig accepts that silently and opkg only rejects it at
+# package/install, after the whole toolchain has compiled.
+#
+# Exit status: 0 when every =y line survived and nothing clashes, 1 otherwise.
 set -uo pipefail
 
 if [ $# -ne 2 ]; then
@@ -85,6 +89,35 @@ while IFS= read -r sym; do
 		explain "$sym"
 	fi
 done < <(grep -E '^CONFIG_[A-Za-z0-9_-]+=y$' "$seed" | sed 's/=y$//')
+
+# Two packages that provide the same file, both selected. opkg refuses the
+# image at package/install with check_data_file_clashes. libustream is the one
+# that bit this repo: luci-ssl pulls libustream-mbedtls as a hard dependency, so
+# an explicit libustream-openssl line in the seed gives two providers of
+# /lib/libustream-ssl.so and the build dies 45 minutes later.
+conflict=0
+for group in \
+	"libustream-mbedtls libustream-openssl libustream-wolfssl" \
+	"px5g-mbedtls px5g-openssl px5g-wolfssl" \
+	"wpad-basic-mbedtls wpad-mbedtls wpad-openssl wpad-basic-openssl wpad-wolfssl wpad-basic-wolfssl"; do
+	selected=""
+	for pkg in $group; do
+		grep -qE "^CONFIG_PACKAGE_${pkg}=y$" "$cfg" && selected="$selected $pkg"
+	done
+	read -r -a chosen <<< "$selected"
+	if [ "${#chosen[@]}" -gt 1 ]; then
+		conflict=$((conflict + 1))
+		echo "CLASH ${chosen[*]}: these provide the same files, opkg will refuse the image"
+		echo "    keep one of them; the other arrives as a dependency if it is really needed"
+	fi
+done
+
+if [ "$conflict" -ne 0 ]; then
+	echo
+	echo "$conflict mutually exclusive package group(s) are all selected in .config."
+	echo "make defconfig accepts this; package/install fails much later."
+	exit 1
+fi
 
 if [ "$missing" -ne 0 ]; then
 	echo
