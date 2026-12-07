@@ -1,0 +1,63 @@
+#!/bin/sh
+# Router+ MQTT agent: JSON commands on the router's own topics. Allow-listed actions only; everything else is rejected.
+. /etc/routerplus/mqtt.conf || exit 2
+TLS="--cafile $MQTT_CA_PATH"
+[ -f "$MQTT_CA_PATH" ] || TLS="--insecure"
+pub() { mosquitto_pub -h "$MQTT_HOST" -p "$MQTT_PORT" -u "$MQTT_USERNAME" -P "$MQTT_PASSWORD" $TLS -q 1 -t "routerplus/$GATEWAY_ID/result" -m "$1"; }
+( while :; do pub "{\"type\":\"hello\",\"gatewayId\":\"$GATEWAY_ID\"}"; sleep 60; done ) &
+if [ "${STATS_INTERVAL:-0}" -gt 0 ] 2>/dev/null; then
+  ( n=0
+    while :; do
+      s=$(/usr/sbin/routerplus-stats 2>/dev/null); [ -n "$s" ] && pub "$s"
+      n=$((n + 1))
+      [ "${STATS_COUNT:-0}" -gt 0 ] 2>/dev/null && [ "$n" -ge "$STATS_COUNT" ] && break
+      sleep "$STATS_INTERVAL"
+    done ) &
+fi
+field() { printf '%s' "$msg" | sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p"; }
+mosquitto_sub -h "$MQTT_HOST" -p "$MQTT_PORT" -u "$MQTT_USERNAME" -P "$MQTT_PASSWORD" $TLS -q 1 -t "routerplus/$GATEWAY_ID/cmd" | \
+while IFS= read -r msg; do
+  action=$(printf '%s' "$msg" | sed -n 's/.*"action"[[:space:]]*:[[:space:]]*"\([A-Za-z_]*\)".*/\1/p')
+  case "$action" in
+    ping) pub '{"type":"result","action":"ping","ok":true}' ;;
+    stats) s=$(/usr/sbin/routerplus-stats 2>/dev/null); [ -n "$s" ] && pub "$s" || pub '{"type":"result","action":"stats","ok":false,"error":"stats_unavailable"}' ;;
+    put)
+      # يستقبل ملف معطيات (base64) ويتحقق من بصمته قبل ما يكتبه. الملف مقفول 0600 وبيتحذف بعد التشغيل.
+      name=$(field name); hash=$(field sha256); body=$(field body); cid=$(field correlationId)
+      case "$name" in ''|*[!a-z0-9_-]*) pub '{"type":"result","action":"put","ok":false,"error":"invalid_name"}'; continue ;; esac
+      case "$hash" in ''|*[!a-f0-9]*) pub '{"type":"result","action":"put","ok":false,"error":"invalid_hash"}'; continue ;; esac
+      case "$body" in ''|*[!A-Za-z0-9+/=]*) pub '{"type":"result","action":"put","ok":false,"error":"invalid_body"}'; continue ;; esac
+      f="/tmp/.rp-$name"
+      ( umask 077; printf '%s' "$body" | base64 -d > "$f" ) 2>/dev/null || { rm -f "$f"; pub "{\"type\":\"result\",\"action\":\"put\",\"name\":\"$name\",\"correlationId\":\"$cid\",\"ok\":false,\"error\":\"bad_body\"}"; continue; }
+      got=$(sha256sum "$f" 2>/dev/null | cut -d' ' -f1)
+      if [ "$got" != "$hash" ]; then rm -f "$f"; pub "{\"type\":\"result\",\"action\":\"put\",\"name\":\"$name\",\"correlationId\":\"$cid\",\"ok\":false,\"error\":\"hash_mismatch\"}"; continue; fi
+      pub "{\"type\":\"result\",\"action\":\"put\",\"name\":\"$name\",\"correlationId\":\"$cid\",\"ok\":true,\"sha256\":\"$got\"}" ;;
+    script)
+      name=$(field name); a1=$(field arg1); a2=$(field arg2); params=$(field params); cid=$(field correlationId)
+      case "$name" in ''|*[!a-z0-9_-]*) pub '{"type":"result","action":"script","ok":false,"error":"invalid_name"}'; continue ;; esac
+      case "$params" in *[!a-z0-9_-]*) pub '{"type":"result","action":"script","name":"$name","ok":false,"error":"invalid_params"}'; continue ;; esac
+      case "$a1$a2$cid" in *[!A-Za-z0-9\ ._:,@/-]*) pub '{"type":"result","action":"script","ok":false,"error":"invalid_argument"}'; continue ;; esac
+      f="/etc/routerplus/scripts/$name.sh"
+      [ -f "$f" ] || { pub "{\"type\":\"result\",\"action\":\"script\",\"name\":\"$name\",\"correlationId\":\"$cid\",\"ok\":false,\"error\":\"unknown_script\"}"; continue; }
+      # ملف المعطيات يُمرَّر كمسار فقط، فالمفتاح مايدخلش وسيط أو سطر سجل، ويتحذف بعد التشغيل في كل الحالات.
+      pfile=
+      if [ -n "$params" ]; then
+        pfile="/tmp/.rp-$params"
+        [ -f "$pfile" ] || { pub "{\"type\":\"result\",\"action\":\"script\",\"name\":\"$name\",\"correlationId\":\"$cid\",\"ok\":false,\"error\":\"missing_params\"}"; continue; }
+      fi
+      T=; command -v timeout >/dev/null 2>&1 && T='timeout 25'
+      tmp="/tmp/.routerplus-script.$$"
+      if [ -n "$pfile" ]; then
+        $T sh "$f" "$pfile" "$a1" "$a2" > "$tmp" 2>&1; rc=$?
+      else
+        $T sh "$f" "$a1" "$a2" > "$tmp" 2>&1; rc=$?
+      fi
+      [ -n "$pfile" ] && rm -f "$pfile"
+      out=$(head -c 2000 "$tmp"); rm -f "$tmp"
+      ok=false; [ "$rc" -eq 0 ] && ok=true
+      esc=$(printf '%s' "$out" | tr -d '\000-\010\013-\037' | sed 's/\\/\\\\/g; s/"/\\"/g' | awk 'BEGIN{ORS="\\n"}1')
+      pub "{\"type\":\"result\",\"action\":\"script\",\"name\":\"$name\",\"correlationId\":\"$cid\",\"ok\":$ok,\"exitCode\":$rc,\"output\":\"$esc\"}" ;;
+    ip_report) /usr/bin/routerplus-ip-report >/dev/null 2>&1; pub '{"type":"result","action":"ip_report","ok":true}' ;;
+    *) pub '{"type":"result","ok":false,"error":"unsupported_action"}' ;;
+  esac
+done
