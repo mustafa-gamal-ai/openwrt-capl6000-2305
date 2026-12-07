@@ -1,0 +1,49 @@
+name: publish-images
+
+# Take the artifact a finished build already produced and publish it as a
+# release asset, so the images can be downloaded without an authenticated
+# session. build.yml stays read-only; this is the only job that writes.
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Actions run id that holds the capl6000-openwrt-23.05.6 artifact
+        required: true
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - name: Download the artifact from the build run
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          set -euo pipefail
+          api="/repos/${{ github.repository }}/actions/runs/$RUN_ID/artifacts"
+          gh api "$api" --jq '.artifacts[] | "\(.id)  \(.name)  \(.size_in_bytes) bytes"'
+          id=$(gh api "$api" --jq '.artifacts[] | select(.name == "capl6000-openwrt-23.05.6") | .id')
+          [ -n "$id" ] || { echo "no capl6000-openwrt-23.05.6 artifact in run $RUN_ID"; exit 1; }
+          mkdir -p out
+          gh api "/repos/${{ github.repository }}/actions/artifacts/$id/zip" > images.zip
+          unzip -o images.zip -d out
+          ls -l out
+          sha256sum out/*.bin
+
+      - name: Publish as a release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          set -euo pipefail
+          tag="images-$RUN_ID"
+          gh release create "$tag" \
+            --title "CAPL-6000 images from run $RUN_ID" \
+            --notes "Images built by run $RUN_ID of build.yml, published unchanged for download." \
+            out/*.bin out/checksums.txt out/build-info.txt
+          gh release view "$tag" --json assets --jq '.assets[] | "\(.name)  \(.size) bytes"'
