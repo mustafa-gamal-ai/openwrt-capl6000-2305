@@ -1,0 +1,57 @@
+#!/bin/sh
+# One JSON line: clients, speed, uptime, cpu, memory, temperature, sessions. Speed and cpu are deltas against the previous run.
+IF=br-captive
+[ -d "/sys/class/net/$IF" ] || IF=br-lan
+PREV=/tmp/.routerplus-stats.prev
+num() { case "$1" in ''|*[!0-9]*) echo null ;; *) echo "$1" ;; esac; }
+up=$(cut -d. -f1 /proc/uptime 2>/dev/null)
+rx=$(cat "/sys/class/net/$IF/statistics/rx_bytes" 2>/dev/null)
+tx=$(cat "/sys/class/net/$IF/statistics/tx_bytes" 2>/dev/null)
+set -- $(head -n 1 /proc/stat 2>/dev/null)
+total=0; for v in "$2" "$3" "$4" "$5" "$6" "$7" "$8" "$9"; do total=$((total + ${v:-0})); done
+idle=$(( ${5:-0} + ${6:-0} ))
+down=null; upl=null; cpu=null
+if [ -f "$PREV" ]; then
+  read -r p_up p_rx p_tx p_total p_idle < "$PREV"
+  dt=$(( ${up:-0} - ${p_up:-0} ))
+  if [ "$dt" -gt 0 ] 2>/dev/null; then
+    # On the captive bridge the router SENDS what clients download and RECEIVES what they upload.
+    [ -n "$tx" ] && [ "$tx" -ge "${p_tx:-0}" ] && down=$(( (tx - p_tx) / dt ))
+    [ -n "$rx" ] && [ "$rx" -ge "${p_rx:-0}" ] && upl=$(( (rx - p_rx) / dt ))
+  fi
+  dtot=$(( total - ${p_total:-0} ))
+  [ "$dtot" -gt 0 ] && cpu=$(( 100 * (dtot - (idle - ${p_idle:-0})) / dtot ))
+fi
+printf '%s %s %s %s %s\n' "${up:-0}" "${rx:-0}" "${tx:-0}" "$total" "$idle" > "$PREV" 2>/dev/null
+mem_total=$(sed -n 's/^MemTotal:[[:space:]]*\([0-9]*\).*/\1/p' /proc/meminfo 2>/dev/null)
+mem_avail=$(sed -n 's/^MemAvailable:[[:space:]]*\([0-9]*\).*/\1/p' /proc/meminfo 2>/dev/null)
+if [ -z "$mem_avail" ]; then
+  f=$(sed -n 's/^MemFree:[[:space:]]*\([0-9]*\).*/\1/p' /proc/meminfo 2>/dev/null)
+  b=$(sed -n 's/^Buffers:[[:space:]]*\([0-9]*\).*/\1/p' /proc/meminfo 2>/dev/null)
+  c=$(sed -n 's/^Cached:[[:space:]]*\([0-9]*\).*/\1/p' /proc/meminfo 2>/dev/null)
+  [ -n "$f" ] && mem_avail=$(( f + ${b:-0} + ${c:-0} ))
+fi
+mem=null
+[ -n "$mem_total" ] && [ -n "$mem_avail" ] && [ "$mem_total" -gt 0 ] && mem=$(( 100 * (mem_total - mem_avail) / mem_total ))
+temp=null
+for f in /sys/class/thermal/thermal_zone*/temp /sys/class/hwmon/hwmon*/temp1_input; do
+  [ -r "$f" ] || continue
+  t=$(cat "$f" 2>/dev/null)
+  case "$t" in ''|*[!0-9]*) continue ;; esac
+  temp=$(( t / 1000 )); break
+done
+online=0; found=0
+for dev in $(ls /sys/class/net 2>/dev/null); do
+  [ -d "/sys/class/net/$dev/wireless" ] || [ -d "/sys/class/net/$dev/phy80211" ] || continue
+  n=$(iw dev "$dev" station dump 2>/dev/null | grep -c '^Station')
+  online=$(( online + n )); found=1
+done
+[ "$found" = 1 ] || online=null
+known=$(wc -l < /tmp/dhcp.leases 2>/dev/null)
+sessions=null
+if command -v ubus >/dev/null 2>&1; then
+  s=$(ubus call uspot client_list '{"uspot":"captive"}' 2>/dev/null | grep -c '"[0-9a-fA-F:]\{17\}": *{')
+  [ -n "$s" ] && sessions=$s
+fi
+printf '{"type":"stats","clientsOnline":%s,"clientsKnown":%s,"downBps":%s,"upBps":%s,"uptimeSeconds":%s,"cpuPercent":%s,"memoryPercent":%s,"temperatureC":%s,"sessions":%s}\n' \
+  "$online" "$(num "$known")" "$down" "$upl" "$(num "$up")" "$cpu" "$mem" "$temp" "$sessions"
