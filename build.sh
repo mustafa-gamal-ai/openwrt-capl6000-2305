@@ -79,7 +79,10 @@ install -m 0755 "$REPO_DIR/mkhbeimage.py" scripts/mkhbeimage.py
 say "vendored packages"
 cp -a "$REPO_DIR/package/ratelimit" package/ratelimit
 cp -a "$REPO_DIR/package/capl6000-defaults" package/capl6000-defaults
-ls -l package/ratelimit/Makefile package/capl6000-defaults/Makefile
+cp -a "$REPO_DIR/package/routerplus-mqtt-agent" package/routerplus-mqtt-agent
+cp -a "$REPO_DIR/package/routerplus-telemetry" package/routerplus-telemetry
+ls -l package/ratelimit/Makefile package/capl6000-defaults/Makefile \
+	package/routerplus-mqtt-agent/Makefile package/routerplus-telemetry/Makefile
 
 say "LLVM/BPF toolchain"
 # uspot's Kconfig dependency is @HAS_BPF_TOOLCHAIN, and uspot compiles an
