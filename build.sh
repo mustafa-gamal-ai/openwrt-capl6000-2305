@@ -106,6 +106,9 @@ bash "$REPO_DIR/scripts/check-config.sh" "$OWRT" "$REPO_DIR/capl6000-seed.config
 	fail "the seed config did not survive make defconfig (report above)"
 grep -E 'CONFIG_TARGET_ath79_generic_DEVICE|CONFIG_PACKAGE_(uspot|ratelimit|capl6000)|CONFIG_HAS_BPF_TOOLCHAIN' .config | sort
 
+say "probe the vendored ratelimit package"
+make package/ratelimit/download V=s || fail "package/ratelimit download failed; its Makefile is broken"
+
 say "download"
 make -j"$(nproc)" download || fail "make download failed"
 
