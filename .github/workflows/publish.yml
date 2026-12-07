@@ -42,8 +42,8 @@ jobs:
         run: |
           set -euo pipefail
           tag="images-$RUN_ID"
-          gh release create "$tag" \
+          gh release create "$tag" -R "${{ github.repository }}" \
             --title "CAPL-6000 images from run $RUN_ID" \
             --notes "Images built by run $RUN_ID of build.yml, published unchanged for download." \
             out/*.bin out/checksums.txt out/build-info.txt
-          gh release view "$tag" --json assets --jq '.assets[] | "\(.name)  \(.size) bytes"'
+          gh release view "$tag" -R "${{ github.repository }}" --json assets --jq '.assets[] | "\(.name)  \(.size) bytes"'
