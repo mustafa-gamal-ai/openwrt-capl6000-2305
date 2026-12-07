@@ -1,0 +1,56 @@
+name: publish-r6220-zip
+
+# Publishes one zip holding the two official OpenWrt 23.05.6 files for the
+# Netgear R6220 (squashfs-kernel.bin and squashfs-rootfs.bin), for flashing from
+# a Breed bootloader whose flash layout reads Netgear R6220.
+#
+# Nothing here is our build. The files come straight from downloads.openwrt.org
+# and are checked against that release's own sha256sums before they are zipped.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to create
+        required: true
+        default: r6220-breed-23.05.6
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - name: Fetch, verify and zip
+        run: |
+          set -euo pipefail
+          export TZ=UTC
+          base=https://downloads.openwrt.org/releases/23.05.6/targets/ramips/mt7621
+          mkdir -p out
+          cd out
+          for f in \
+            openwrt-23.05.6-ramips-mt7621-netgear_r6220-squashfs-kernel.bin \
+            openwrt-23.05.6-ramips-mt7621-netgear_r6220-squashfs-rootfs.bin
+          do
+            curl -fsSLO "$base/$f"
+          done
+          curl -fsSL -o sha256sums "$base/sha256sums"
+          sha256sum -c --ignore-missing sha256sums | grep r6220
+          touch -t 202312010000 ./*.bin
+          zip -9 -X netgear-r6220-breed-23.05.6-kernel-rootfs.zip ./*.bin
+          unzip -t netgear-r6220-breed-23.05.6-kernel-rootfs.zip
+          unzip -l netgear-r6220-breed-23.05.6-kernel-rootfs.zip
+          sha256sum netgear-r6220-breed-23.05.6-kernel-rootfs.zip
+
+      - name: Publish as a release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release create "$TAG" -R "${{ github.repository }}" \
+            --title "Netgear R6220 Breed zip - official OpenWrt 23.05.6" \
+            --notes "Two files zipped for a Breed bootloader whose flash layout reads Netgear R6220. Do not flash this on any other layout. Both are official OpenWrt 23.05.6 output from downloads.openwrt.org/releases/23.05.6/targets/ramips/mt7621/ and were checked against that release's own sha256sums before zipping. kernel.bin sha256 a61a0cffeba47953a3415841871468f8889a6e3b9d9ffa2532cf6ab142cb3b31 ; rootfs.bin sha256 ee01b6e8158f79b4f0e1f4898c4e76972f54c66dfaee7d3c5b7f5a736662da41" \
+            out/netgear-r6220-breed-23.05.6-kernel-rootfs.zip
+          gh release view "$TAG" -R "${{ github.repository }}" --json url,assets --jq '"\(.url)  " + ([.assets[] | "\(.name) \(.size) bytes"] | join(", "))'
