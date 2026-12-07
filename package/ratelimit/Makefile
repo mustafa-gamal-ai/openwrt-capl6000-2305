@@ -1,5 +1,3 @@
-[1] Makefile — raw.githubusercontent.com
-https://raw.githubusercontent.com/f00b4r0/ratelimit/125fff7fab6b0f58a17fe1eb1d0a9622d457f6b1/Makefile
 
 include $(TOPDIR)/rules.mk
 
