@@ -12,8 +12,31 @@ OUT="$REPO_DIR/out"
 LOG="$OUT/build.log"
 OWRT="$REPO_DIR/openwrt"
 OPENWRT_TAG="v23.05.6"
-IMAGE_LIMIT_KIB=15232
-IMAGE_PREFIX="openwrt-ath79-generic-hanbit_capl-6000"
+
+# Which board this run is for. The default is the CAPL-6000 product image, so
+# the push-to-main workflow keeps behaving exactly as it did.
+VARIANT="${VARIANT:-capl6000}"
+case "$VARIANT" in
+capl6000)
+	SEED="$REPO_DIR/capl6000-seed.config"
+	IMAGE_LIMIT_KIB=15232
+	IMAGE_PREFIX="openwrt-ath79-generic-hanbit_capl-6000"
+	CHECK_HBE=1
+	;;
+wr842n-16m)
+	# TP-Link TL-WR842N/ND v1 with the 16 MiB map: u-boot 0x20000, firmware
+	# 0xfd0000 at 0x20000, art 0x10000 at the end. Stock TP-Link image
+	# format, so no HBE container and no HBE check.
+	SEED="$REPO_DIR/wr842n-16m-seed.config"
+	IMAGE_LIMIT_KIB=16192
+	IMAGE_PREFIX="openwrt-ath79-generic-tplink_tl-wr842n-v1-16m"
+	CHECK_HBE=0
+	;;
+*)
+	echo "BUILD FAILED: unknown VARIANT '$VARIANT' (capl6000, wr842n-16m)" >&2
+	exit 1
+	;;
+esac
 INITRAMFS="$IMAGE_PREFIX-initramfs-kernel.bin"
 SYSUPGRADE="$IMAGE_PREFIX-squashfs-sysupgrade.bin"
 
@@ -45,10 +68,12 @@ git clone --depth 1 --branch "$OPENWRT_TAG" \
 	https://github.com/openwrt/openwrt.git "$OWRT" ||
 	fail "could not clone openwrt $OPENWRT_TAG"
 
-say "apply CAPL-6000 board support"
+say "apply board support patches"
 cd "$OWRT"
 git apply --verbose "$REPO_DIR/0001-ath79-add-hanbit-capl-6000-support.patch" ||
 	fail "the board patch does not apply to $OPENWRT_TAG"
+git apply --verbose "$REPO_DIR/0002-ath79-add-tplink-tl-wr842n-v1-16m-support.patch" ||
+	fail "the WR842N 16M board patch does not apply to $OPENWRT_TAG"
 install -m 0755 "$REPO_DIR/mkhbeimage.py" scripts/mkhbeimage.py
 
 say "vendored packages"
@@ -100,9 +125,9 @@ say "feeds"
 ./scripts/feeds install -a || fail "scripts/feeds install -a failed"
 
 say "configure"
-cp "$REPO_DIR/capl6000-seed.config" .config
+cp "$SEED" .config
 make defconfig || fail "make defconfig failed"
-bash "$REPO_DIR/scripts/check-config.sh" "$OWRT" "$REPO_DIR/capl6000-seed.config" ||
+bash "$REPO_DIR/scripts/check-config.sh" "$OWRT" "$SEED" ||
 	fail "the seed config did not survive make defconfig (report above)"
 grep -E 'CONFIG_TARGET_ath79_generic_DEVICE|CONFIG_PACKAGE_(uspot|ratelimit|capl6000)|CONFIG_HAS_BPF_TOOLCHAIN|CONFIG_PACKAGE_(libustream|px5g|wpad|dnsmasq)' .config | sort
 
@@ -133,9 +158,13 @@ if [ -n "$missing" ]; then
 fi
 cd "$BIN"
 
-say "HBE header check"
-python3 "$REPO_DIR/mkhbeimage.py" verify "$INITRAMFS" "$SYSUPGRADE" ||
-	fail "HBE header verification failed for one of the images"
+if [ "$CHECK_HBE" = 1 ]; then
+	say "HBE header check"
+	python3 "$REPO_DIR/mkhbeimage.py" verify "$INITRAMFS" "$SYSUPGRADE" ||
+		fail "HBE header verification failed for one of the images"
+else
+	say "no HBE header check for $VARIANT (stock TP-Link image format)"
+fi
 
 say "firmware partition budget ($IMAGE_LIMIT_KIB KiB)"
 limit_bytes=$((IMAGE_LIMIT_KIB * 1024))
