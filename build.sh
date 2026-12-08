@@ -191,6 +191,26 @@ cp feeds.conf.default feeds.conf || fail "no feeds.conf.default in the tree"
 run_limited "$TMO_SETUP" "feeds update -a" ./scripts/feeds update -a
 run_limited "$TMO_SETUP" "feeds install -a" ./scripts/feeds install -a
 
+say "sstp-client: drop the file that clashes with ppp"
+# 25.12's ppp and sstp-client both ship /etc/ppp/chap-secrets, and the image
+# build refuses the result at package/install:
+#   ERROR: sstp-client-1.0.20-r1: trying to overwrite etc/ppp/chap-secrets
+#          owned by ppp-2.5.2-r4.
+# apk is stricter about this than opkg was on 23.05. The file is an example,
+# and the client's v2 script deletes it on every router anyway
+# ("rm -rf /etc/ppp/chap-secrets"), so it comes out of sstp-client rather than
+# out of ppp, which keeps its own copy.
+SSTP=feeds/packages/net/sstp-client
+[ -f "$SSTP/Makefile" ] || fail "no $SSTP/Makefile: the packages feed did not install"
+grep -q 'etc/ppp/chap-secrets' "$SSTP/Makefile" ||
+	fail "sstp-client no longer installs chap-secrets: the workaround in build.sh is stale, remove it"
+sed -i '\#/etc/ppp/chap-secrets#d' "$SSTP/Makefile"
+rm -f "$SSTP/files/etc/ppp/chap-secrets"
+if grep -q 'chap-secrets' "$SSTP/Makefile"; then
+	fail "chap-secrets is still named in the sstp-client Makefile"
+fi
+echo "chap-secrets removed from sstp-client; ppp keeps its own"
+
 say "configure"
 cp "$REPO_DIR/capl6000-seed.config" .config
 run_limited "$TMO_SETUP" "make defconfig" make defconfig
