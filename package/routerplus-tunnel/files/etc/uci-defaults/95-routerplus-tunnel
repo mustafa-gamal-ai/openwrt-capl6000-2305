@@ -16,10 +16,42 @@
 SERVER="firstconnection.kozow.com"
 PASSWORD="01000"        # v2 value, identical on every router, and it is in the image
 NAME_MODE="mac"         # mac: stable per device, so a reset comes back as the same router.
-TUNNEL_ONLY=1           # 1: no SSH or LuCI from the LAN or the WAN, tunnel only.
 # -------------------------------------------------------------------------
 
 [ -f /etc/config/network ] || exit 1
+
+# ---- management exposure ------------------------------------------------
+# TUNNEL_ONLY=1 means no SSH and no LuCI from the LAN or the WAN: management
+# over the tunnel only. It is a uci option rather than a constant, so a unit can
+# be flipped without a rebuild:
+#   uci set routerplus.tunnel.tunnel_only=0
+#   /etc/uci-defaults/95-routerplus-tunnel
+# The hook re-reads it here on every fresh overlay, and the firewall side below
+# applies it either way.
+#
+# When the option is unset this default applies, and the default follows the
+# hardware rather than the image: the WR842N 16m board is the bench, where a
+# tunnel that has never dialled must not cost the web UI that would show why it
+# did not, and every other board is a product unit, where tunnel-only is the
+# point of the package.
+TUNNEL_ONLY_DEFAULT=1
+case "$(cat /tmp/sysinfo/board_name 2>/dev/null ||
+	strings /proc/device-tree/compatible 2>/dev/null | head -1)" in
+tplink,tl-wr842n-v1-16m) TUNNEL_ONLY_DEFAULT=0 ;;
+esac
+TUNNEL_ONLY="$(uci -q get routerplus.tunnel.tunnel_only)"
+[ -n "$TUNNEL_ONLY" ] || TUNNEL_ONLY="$TUNNEL_ONLY_DEFAULT"
+
+# Written once, so the value shows up in `uci show routerplus` and can be edited
+# instead of living only in this file. A keep-settings upgrade keeps it; a
+# factory reset wipes it and the default above decides again.
+if ! uci -q get routerplus.tunnel >/dev/null; then
+	uci -q batch <<-EOF
+		set routerplus.tunnel=tunnel
+		set routerplus.tunnel.tunnel_only='$TUNNEL_ONLY'
+		commit routerplus
+	EOF
+fi
 
 # The tunnel name. v2 drew two digits, so only 90 names existed and the
 # server could not tell routers apart. mac gives a name that follows the
@@ -169,6 +201,30 @@ if [ "$TUNNEL_ONLY" = "1" ]; then
 			commit firewall
 		EOF
 	done
+else
+	# TUNNEL_ONLY=0: the LAN keeps its doors. Undo the three rules if this unit
+	# was flipped back from 1, because leaving them would keep LuCI closed while
+	# the option says otherwise. Deleting by index shifts the ones after it, so
+	# the indices are collected first and deleted highest first.
+	indices=""
+	i=0
+	while uci -q get "firewall.@rule[$i]" >/dev/null 2>&1; do
+		case "$(uci -q get "firewall.@rule[$i].name")" in
+		RouterPlus-NoLanMgmt-22|RouterPlus-NoLanMgmt-80|RouterPlus-NoLanMgmt-443)
+			indices="$indices $i"
+			;;
+		esac
+		i=$((i + 1))
+	done
+
+	if [ -n "$indices" ]; then
+		{
+			for idx in $(echo $indices | tr ' ' '\n' | sort -rn); do
+				echo "delete firewall.@rule[$idx]"
+			done
+			echo "commit firewall"
+		} | uci -q batch
+	fi
 fi
 
 # A router upgraded from v2 still carries the three rules that published SSH
