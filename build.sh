@@ -12,6 +12,11 @@ OUT="$REPO_DIR/out"
 LOG="$OUT/build.log"
 OWRT="$REPO_DIR/openwrt"
 OPENWRT_TAG="v23.05.6"
+
+# Our own packages come from their own repository as a feed, pinned to a tag.
+# A branch would let the same commit build different images over time.
+ROUTERPLUS_FEED_REPO="https://github.com/mustafa-gamal-ai/router-plus-openwrt.git"
+ROUTERPLUS_FEED_REF="v0.1.0"
 IMAGE_LIMIT_KIB=15232
 IMAGE_PREFIX="openwrt-ath79-generic-hanbit_capl-6000"
 INITRAMFS="$IMAGE_PREFIX-initramfs-kernel.bin"
@@ -96,8 +101,16 @@ if ! prepare_llvm_bpf; then
 fi
 
 say "feeds"
+# The release's own feed list stays exactly as it ships; our line is appended
+# and pinned to a tag. This is the only place our packages enter the tree.
+cp feeds.conf.default feeds.conf || fail "no feeds.conf.default in the tree"
+echo "src-git routerplus $ROUTERPLUS_FEED_REPO^$ROUTERPLUS_FEED_REF" >>feeds.conf
+grep '^src-git routerplus ' feeds.conf
 ./scripts/feeds update -a || fail "scripts/feeds update -a failed"
 ./scripts/feeds install -a || fail "scripts/feeds install -a failed"
+[ -d package/feeds/routerplus/routerplus-tunnel ] ||
+	fail "the routerplus feed did not install: check $ROUTERPLUS_FEED_REF in $ROUTERPLUS_FEED_REPO"
+ls -l package/feeds/routerplus/
 
 say "configure"
 cp "$REPO_DIR/capl6000-seed.config" .config
