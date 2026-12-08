@@ -81,8 +81,10 @@ cp -a "$REPO_DIR/package/ratelimit" package/ratelimit
 cp -a "$REPO_DIR/package/capl6000-defaults" package/capl6000-defaults
 cp -a "$REPO_DIR/package/routerplus-mqtt-agent" package/routerplus-mqtt-agent
 cp -a "$REPO_DIR/package/routerplus-telemetry" package/routerplus-telemetry
+cp -a "$REPO_DIR/package/routerplus-tunnel" package/routerplus-tunnel
 ls -l package/ratelimit/Makefile package/capl6000-defaults/Makefile \
-	package/routerplus-mqtt-agent/Makefile package/routerplus-telemetry/Makefile
+	package/routerplus-mqtt-agent/Makefile package/routerplus-telemetry/Makefile \
+	package/routerplus-tunnel/Makefile
 
 say "LLVM/BPF toolchain"
 # uspot's Kconfig dependency is @HAS_BPF_TOOLCHAIN, and uspot compiles an
