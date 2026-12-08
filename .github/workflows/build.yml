@@ -27,12 +27,70 @@ jobs:
   build:
     runs-on: ubuntu-22.04
     timeout-minutes: 350
+    env:
+      # The OpenWrt release the build is for. It is part of every cache key: a
+      # tree built for one release must never be restored into another.
+      OWRT_TAG: v23.05.6
+      # Manual salt. Bump it to start from cold caches after a change the
+      # seed-config hash cannot see, such as a runner image or toolchain bump.
+      CACHE_SALT: v1
+      # Which board this run builds. Job level, not step level, because the
+      # cache keys below read it: a step-level env is not visible to another
+      # step, and the key would then hash an empty string.
+      VARIANT: ${{ inputs.variant || 'capl6000' }}
     steps:
       - uses: actions/checkout@v4
 
+      # The build needs roughly 25 GB, and a cache restore happens before
+      # build.sh's own cleanup would run, so the space is freed first. build.sh
+      # repeats this; running it twice is harmless.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/lib/node_modules \
+            /opt/az /opt/pipx
+          sudo apt-get clean
+          df -h /
+
+      # Restore and save are separate steps on purpose. actions/cache@v4 saves
+      # in a post step gated on post-if success(), so a run that compiles for an
+      # hour and then fails hands the next attempt nothing. Here the save steps
+      # run with if: always(), so a red run still leaves a warm dl and a warm
+      # toolchain behind.
+      #
+      # The package source tarballs. Keyed on this variant's own seed config,
+      # because the seed decides which packages, and so which tarballs, the
+      # build asks for. Per variant, not on every seed at once: two variants
+      # sharing one key would have the second restore the first one's tree and
+      # never save its own, and a cache that quietly serves the wrong variant is
+      # worse than a cold build.
+      - name: Restore package downloads
+        id: cache-dl
+        uses: actions/cache/restore@v4
+        with:
+          path: openwrt/dl
+          key: owrt-dl-${{ env.OWRT_TAG }}-${{ hashFiles(format('{0}-seed.config', env.VARIANT)) }}-${{ env.CACHE_SALT }}
+          restore-keys: |
+            owrt-dl-${{ env.OWRT_TAG }}-
+
+      # The compiled toolchain, the host tools and the build trees: the part
+      # that costs 20+ minutes to rebuild. The restore keys fall back in two
+      # steps, first to an older cache with the same seed config, then to any
+      # cache for this OpenWrt release, so a config change still gets a partial
+      # hit instead of a cold start.
+      - name: Restore toolchain and build tree
+        id: cache-build
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            openwrt/staging_dir
+            openwrt/build_dir
+          key: owrt-build-${{ env.OWRT_TAG }}-${{ hashFiles(format('{0}-seed.config', env.VARIANT)) }}-${{ env.CACHE_SALT }}
+          restore-keys: |
+            owrt-build-${{ env.OWRT_TAG }}-${{ hashFiles(format('{0}-seed.config', env.VARIANT)) }}-
+            owrt-build-${{ env.OWRT_TAG }}-
+
       - name: Build images
-        env:
-          VARIANT: ${{ inputs.variant || 'capl6000' }}
         run: bash build.sh
 
       # Only on success: a half-built run must not publish an artifact that
@@ -41,7 +99,7 @@ jobs:
       - name: Upload images
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ inputs.variant || 'capl6000' }}-openwrt-23.05.6
+          name: ${{ env.VARIANT }}-openwrt-23.05.6
           path: |
             out/*.bin
             out/checksums.txt
@@ -55,7 +113,39 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ inputs.variant || 'capl6000' }}-build-log
+          name: ${{ env.VARIANT }}-build-log
           path: out/build.log
           if-no-files-found: warn
           retention-days: 14
+
+      # Reading a failed run's log used to need a token and an admin account.
+      # The reason a run is red belongs in the job output, where whoever
+      # dispatched it can see it. Runs last so nothing follows the diagnosis.
+      - name: Show the end of the build log
+        if: failure()
+        run: |
+          echo "---- last 200 lines of out/build.log ----"
+          if [ -f out/build.log ]; then
+            tail -n 200 out/build.log
+          else
+            echo "out/build.log does not exist"
+          fi
+
+      # Always: a failed or cancelled run still warms the next attempt. Skipped
+      # only on an exact hit, where the key already exists and re-saving it
+      # would collide with itself.
+      - name: Save package downloads
+        if: always() && steps.cache-dl.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: openwrt/dl
+          key: ${{ steps.cache-dl.outputs.cache-primary-key }}
+
+      - name: Save toolchain and build tree
+        if: always() && steps.cache-build.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            openwrt/staging_dir
+            openwrt/build_dir
+          key: ${{ steps.cache-build.outputs.cache-primary-key }}
