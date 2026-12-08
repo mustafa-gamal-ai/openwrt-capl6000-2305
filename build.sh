@@ -29,11 +29,48 @@ BREED_SYSUPGRADE="$BREED_PREFIX-squashfs-sysupgrade.bin"
 
 mkdir -p "$OUT"
 : > "$LOG"
-exec > >(tee -a "$LOG") 2>&1
+
+# The log is written straight to a file and mirrored to the job log by a
+# tail, instead of the script's output being piped through tee. A pipe is a
+# hazard here: if tee stops draining, every later write blocks and the job
+# sits silent with the runner still alive, which looks exactly like a build
+# that has hung. Writes to a file cannot block on a reader, and if the tail
+# dies the build carries on and the log is still on disk for the upload step.
+tail -n +1 -F -s 1 "$LOG" &
+TAIL_PID=$!
+exec >>"$LOG" 2>&1
+trap 'kill "$TAIL_PID" 2>/dev/null || true' EXIT
 
 say() { echo; echo "== $*"; }
 fail() { echo; echo "BUILD FAILED: $*"; exit 1; }
+
+# Every step that waits on the network or on a compiler gets a hard deadline.
+# A deadline that fires FAILS the job: nothing is uploaded, and the log names
+# the step that ran out of time. A half-built image that looks like a success
+# is worse than no image.
+TMO_SETUP=900        # 15 min: apt, the source clone, feeds, defconfig
+TMO_DOWNLOAD=2700    # 45 min: make download
+TMO_BUILD=12600      # 3.5 h: the world build, inside the job's 350 min
+
+run_limited() {
+	local secs="$1" label="$2" rc=0
+	shift 2
+	echo "== $label (deadline ${secs}s)"
+	timeout --signal=TERM --kill-after=30 "$secs" "$@" || rc=$?
+	case "$rc" in
+	0) return 0 ;;
+	124) fail "$label timed out after ${secs}s" ;;
+	137) fail "$label did not stop after ${secs}s and was killed" ;;
+	*) fail "$label failed with status $rc" ;;
+	esac
+}
+
 trap 'echo; echo "BUILD FAILED: line $LINENO exited with status $?"' ERR
+
+# Every command is traced with a UTC timestamp, so a run that goes quiet can
+# be read back to the exact command it was sitting in.
+PS4='+ $(date -u +%H:%M:%S) '
+set -x
 
 say "freeing disk space"
 sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
@@ -43,17 +80,18 @@ sudo apt-get clean
 df -h /
 
 say "build dependencies"
-sudo apt-get update
-sudo apt-get install -y --no-install-recommends \
+run_limited "$TMO_SETUP" "apt-get update" sudo apt-get update
+run_limited "$TMO_SETUP" "apt-get install build dependencies" \
+	sudo apt-get install -y --no-install-recommends \
 	build-essential file g++ gawk gettext git libelf-dev libncurses5-dev \
 	libncursesw5-dev libssl-dev python3 python3-distutils python3-setuptools \
 	rsync subversion swig time unzip wget xsltproc zlib1g-dev
 
 say "clone OpenWrt $OPENWRT_TAG"
 rm -rf "$OWRT"
-git clone --depth 1 --branch "$OPENWRT_TAG" \
-	https://github.com/openwrt/openwrt.git "$OWRT" ||
-	fail "could not clone openwrt $OPENWRT_TAG"
+run_limited "$TMO_SETUP" "clone OpenWrt $OPENWRT_TAG" \
+	git clone --depth 1 --branch "$OPENWRT_TAG" \
+	https://github.com/openwrt/openwrt.git "$OWRT"
 
 say "apply CAPL-6000 board support"
 cd "$OWRT"
@@ -104,7 +142,8 @@ prepare_llvm_bpf() {
 }
 if ! prepare_llvm_bpf; then
 	say "no usable LLVM on PATH, installing llvm/clang"
-	sudo apt-get install -y --no-install-recommends clang llvm
+	run_limited "$TMO_SETUP" "apt-get install llvm/clang" \
+		sudo apt-get install -y --no-install-recommends clang llvm
 	prepare_llvm_bpf ||
 		fail "no LLVM >= 12 providing clang, llc, opt, llvm-dis and llvm-strip was found; uspot cannot be built without the BPF toolchain"
 fi
@@ -115,29 +154,38 @@ say "feeds"
 cp feeds.conf.default feeds.conf || fail "no feeds.conf.default in the tree"
 echo "src-git routerplus $ROUTERPLUS_FEED_REPO^$ROUTERPLUS_FEED_REF" >>feeds.conf
 grep '^src-git routerplus ' feeds.conf
-./scripts/feeds update -a || fail "scripts/feeds update -a failed"
-./scripts/feeds install -a || fail "scripts/feeds install -a failed"
+run_limited "$TMO_SETUP" "feeds update -a" ./scripts/feeds update -a
+run_limited "$TMO_SETUP" "feeds install -a" ./scripts/feeds install -a
 [ -d package/feeds/routerplus/routerplus-tunnel ] ||
 	fail "the routerplus feed did not install: check $ROUTERPLUS_FEED_REF in $ROUTERPLUS_FEED_REPO"
 ls -l package/feeds/routerplus/
 
 say "configure"
 cp "$REPO_DIR/capl6000-seed.config" .config
-make defconfig || fail "make defconfig failed"
+run_limited "$TMO_SETUP" "make defconfig" make defconfig
 bash "$REPO_DIR/scripts/check-config.sh" "$OWRT" "$REPO_DIR/capl6000-seed.config" ||
 	fail "the seed config did not survive make defconfig (report above)"
 grep -E 'CONFIG_TARGET_ath79_generic_DEVICE|CONFIG_PACKAGE_(uspot|ratelimit|capl6000)|CONFIG_HAS_BPF_TOOLCHAIN|CONFIG_PACKAGE_(libustream|px5g|wpad|dnsmasq)' .config | sort
 
 say "probe the vendored ratelimit package"
-make package/ratelimit/download V=s || fail "package/ratelimit download failed; its Makefile is broken"
+run_limited "$TMO_SETUP" "package/ratelimit download" \
+	make package/ratelimit/download V=s
 
 say "download"
-make -j"$(nproc)" download || fail "make download failed"
+run_limited "$TMO_DOWNLOAD" "make download" make -j"$(nproc)" download
 
 say "build"
-if ! time make -j"$(nproc)"; then
+build_rc=0
+time timeout --signal=TERM --kill-after=60 "$TMO_BUILD" make -j"$(nproc)" || build_rc=$?
+if [ "$build_rc" -ne 0 ]; then
 	say "world failed; re-running the install phase verbosely so the error is visible"
 	make package/install V=s || true
+	if [ "$build_rc" -eq 124 ]; then
+		fail "the build timed out after ${TMO_BUILD}s"
+	fi
+	if [ "$build_rc" -eq 137 ]; then
+		fail "the build did not stop after ${TMO_BUILD}s and was killed"
+	fi
 	fail "the build failed; the error is above"
 fi
 
