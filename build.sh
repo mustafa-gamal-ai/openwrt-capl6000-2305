@@ -16,7 +16,7 @@ OPENWRT_TAG="v23.05.6"
 # Our own packages come from their own repository as a feed, pinned to a tag.
 # A branch would let the same commit build different images over time.
 ROUTERPLUS_FEED_REPO="https://github.com/mustafa-gamal-ai/router-plus-openwrt.git"
-ROUTERPLUS_FEED_REF="v0.1.0"
+ROUTERPLUS_FEED_REF="v0.1.2"
 IMAGE_LIMIT_KIB=15232
 IMAGE_PREFIX="openwrt-ath79-generic-hanbit_capl-6000"
 INITRAMFS="$IMAGE_PREFIX-initramfs-kernel.bin"
