@@ -37,8 +37,18 @@ Output lands in `bin/targets/ath79/generic/`:
 
 * `openwrt-ath79-generic-hanbit_capl-6000-initramfs-kernel.bin`
 * `openwrt-ath79-generic-hanbit_capl-6000-squashfs-sysupgrade.bin`
+* `openwrt-ath79-generic-hanbit_capl-6000-breed-initramfs-kernel.bin`
+* `openwrt-ath79-generic-hanbit_capl-6000-breed-squashfs-sysupgrade.bin`
 
-Both must fit the 15232 KiB `firmware` partition (`0xee0000` at `0x050000`).
+Which file is for what, and they are not interchangeable:
+
+* **Vendor web UI / vendor bootloader**: the `hanbit_capl-6000-` pair. Both carry the 256-byte HBE header, and the kernel's
+  `mtdsplit_hanbit` parser needs it to find the rootfs at `rootfs_ofs`.
+* **Breed**: the `hanbit_capl-6000-breed-` pair. The same kernel and rootfs with no HBE header and the firmware partition
+  bound to `denx,uimage`, so the stock ath79 splitters find the uImage at the partition start and the squashfs by magic after
+  it. A vendor image flashed from Breed, or a Breed image flashed from the vendor page, boots a kernel with no root.
+
+All four must fit the 15232 KiB `firmware` partition (`0xee0000` at `0x050000`).
 
 ## The HBE container
 

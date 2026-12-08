@@ -21,6 +21,11 @@ IMAGE_LIMIT_KIB=15232
 IMAGE_PREFIX="openwrt-ath79-generic-hanbit_capl-6000"
 INITRAMFS="$IMAGE_PREFIX-initramfs-kernel.bin"
 SYSUPGRADE="$IMAGE_PREFIX-squashfs-sysupgrade.bin"
+# The Breed variant: the same kernel and rootfs with no Hanbit header, so the stock ath79 uImage + squashfs splitters find
+# them. Its own device name, so its files cannot be confused with the vendor pair.
+BREED_PREFIX="openwrt-ath79-generic-hanbit_capl-6000-breed"
+BREED_INITRAMFS="$BREED_PREFIX-initramfs-kernel.bin"
+BREED_SYSUPGRADE="$BREED_PREFIX-squashfs-sysupgrade.bin"
 
 mkdir -p "$OUT"
 : > "$LOG"
@@ -55,6 +60,10 @@ cd "$OWRT"
 git apply --verbose "$REPO_DIR/0001-ath79-add-hanbit-capl-6000-support.patch" ||
 	fail "the board patch does not apply to $OPENWRT_TAG"
 install -m 0755 "$REPO_DIR/mkhbeimage.py" scripts/mkhbeimage.py
+
+say "apply the Breed variant (same rootfs, no vendor header)"
+git apply --verbose "$REPO_DIR/0002-ath79-add-hanbit-capl-6000-breed-variant.patch" ||
+	fail "the Breed variant patch does not apply on top of the board patch"
 
 say "vendored packages"
 cp -a "$REPO_DIR/package/ratelimit" package/ratelimit
@@ -136,7 +145,7 @@ say "collect and verify"
 BIN="$OWRT/bin/targets/ath79/generic"
 [ -d "$BIN" ] || fail "no $BIN: the build produced no image directory"
 missing=""
-for f in "$INITRAMFS" "$SYSUPGRADE"; do
+for f in "$INITRAMFS" "$SYSUPGRADE" "$BREED_INITRAMFS" "$BREED_SYSUPGRADE"; do
 	[ -f "$BIN/$f" ] || missing="$missing $f"
 done
 if [ -n "$missing" ]; then
@@ -146,14 +155,14 @@ if [ -n "$missing" ]; then
 fi
 cd "$BIN"
 
-say "HBE header check"
+say "HBE header check (vendor web UI pair only: the Breed pair has no header by design)"
 python3 "$REPO_DIR/mkhbeimage.py" verify "$INITRAMFS" "$SYSUPGRADE" ||
 	fail "HBE header verification failed for one of the images"
 
 say "firmware partition budget ($IMAGE_LIMIT_KIB KiB)"
 limit_bytes=$((IMAGE_LIMIT_KIB * 1024))
 over=""
-for f in "$INITRAMFS" "$SYSUPGRADE"; do
+for f in "$INITRAMFS" "$SYSUPGRADE" "$BREED_INITRAMFS" "$BREED_SYSUPGRADE"; do
 	size=$(stat -c %s "$f")
 	printf '%-64s %9d bytes  %6d KiB' "$f" "$size" "$((size / 1024))"
 	if [ "$size" -gt "$limit_bytes" ]; then
@@ -165,10 +174,10 @@ for f in "$INITRAMFS" "$SYSUPGRADE"; do
 done
 [ -z "$over" ] || fail "image exceeds the $IMAGE_LIMIT_KIB KiB firmware partition:$over"
 
-cp "$INITRAMFS" "$SYSUPGRADE" "$OUT/"
+cp "$INITRAMFS" "$SYSUPGRADE" "$BREED_INITRAMFS" "$BREED_SYSUPGRADE" "$OUT/"
 (
 	cd "$OUT"
-	sha256sum "$INITRAMFS" "$SYSUPGRADE" >checksums.txt
+	sha256sum "$INITRAMFS" "$SYSUPGRADE" "$BREED_INITRAMFS" "$BREED_SYSUPGRADE" >checksums.txt
 	cat checksums.txt
 )
 
