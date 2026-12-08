@@ -1,9 +1,9 @@
 diff --git a/target/linux/ath79/dts/ar7241_hanbit_capl-6000-breed.dts b/target/linux/ath79/dts/ar7241_hanbit_capl-6000-breed.dts
 new file mode 100644
-index 0000000..ea41846
+index 0000000..99d3a18
 --- /dev/null
 +++ b/target/linux/ath79/dts/ar7241_hanbit_capl-6000-breed.dts
-@@ -0,0 +1,158 @@
+@@ -0,0 +1,164 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
 +
 +/dts-v1/;
@@ -113,6 +113,20 @@ index 0000000..ea41846
 +				label = "art";
 +				reg = <0xff0000 0x010000>;
 +				read-only;
++
++				nvmem-layout {
++					compatible = "fixed-layout";
++					#address-cells = <1>;
++					#size-cells = <1>;
++
++					cal_art_1000: calibration@1000 {
++						reg = <0x1000 0x1000>;
++					};
++
++					macaddr_art_110c: macaddr@110c {
++						reg = <0x110c 0x6>;
++					};
++				};
 +			};
 +		};
 +	};
@@ -124,7 +138,8 @@ index 0000000..ea41846
 +	ath9k: wifi@0,0 {
 +		compatible = "pci168c,002e";
 +		reg = <0x0000 0 0 0 0>;
-+		qca,no-eeprom;
++		nvmem-cells = <&cal_art_1000>;
++		nvmem-cell-names = "calibration";
 +		#gpio-cells = <2>;
 +		gpio-controller;
 +	};
@@ -153,20 +168,11 @@ index 0000000..ea41846
 +	status = "okay";
 +};
 +
-+&art {
-+	compatible = "nvmem-cells";
-+	#address-cells = <1>;
-+	#size-cells = <1>;
-+
-+	macaddr_art_110c: macaddr@110c {
-+		reg = <0x110c 0x6>;
-+	};
-+};
 diff --git a/target/linux/ath79/image/generic.mk b/target/linux/ath79/image/generic.mk
-index 5034971..79f3c94 100644
+index 8c94420..d193d65 100644
 --- a/target/linux/ath79/image/generic.mk
 +++ b/target/linux/ath79/image/generic.mk
-@@ -1636,6 +1636,22 @@ define Device/hanbit_capl-6000
+@@ -1838,6 +1838,22 @@ define Device/hanbit_capl-6000
  endef
  TARGET_DEVICES += hanbit_capl-6000
  

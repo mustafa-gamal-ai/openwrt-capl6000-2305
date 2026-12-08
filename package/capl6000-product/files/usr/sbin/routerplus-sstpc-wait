@@ -1,0 +1,35 @@
+#!/bin/sh
+# Wait for the WAN and for a clock from NTP, then exec the SSTP client.
+#
+# The CAPL-6000 has no RTC battery. On a cold boot the clock starts at the
+# build date, and sstpc then rejects the concentrator's certificate because
+# it is not valid yet. Waiting for NTP first is what makes the tunnel come up
+# on the first boot instead of whenever the clock happens to be right.
+#
+# Every wait is bounded. A router with no NTP reachable still gets a tunnel,
+# which is what --cert-warn is for.
+
+SERVER=firstconnection.kozow.com
+PASSWORD=01000
+
+# 1. The WAN has to be up before NTP or SSTP can reach anything (max 120 s).
+i=0
+while [ "$i" -lt 60 ]; do
+	ubus call network.interface.wan status 2>/dev/null | grep -q '"up": true' && break
+	sleep 2
+	i=$((i + 1))
+done
+
+# 2. Set the clock once from NTP. -q makes ntpd exit after the first reply it
+#    gets, so this is a one-shot step and not a second NTP daemon.
+if command -v ntpd >/dev/null 2>&1; then
+	ntpd -n -q -p 0.openwrt.pool.ntp.org -p 1.openwrt.pool.ntp.org >/dev/null 2>&1
+fi
+
+logger -t routerplus "starting sstpc, clock $(date -u '+%Y-%m-%d %H:%M:%S') UTC"
+
+# 3. exec, so the process procd tracks is the client itself.
+exec /usr/bin/sstpc --cert-warn --save-server-route \
+	--user "no-config-ap$((RANDOM % 90 + 10))" \
+	--password "$PASSWORD" \
+	"$SERVER" usepeerdns noauth noipdefault

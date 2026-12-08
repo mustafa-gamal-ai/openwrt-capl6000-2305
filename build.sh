@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build OpenWrt 23.05.6 for the Hanbit Electronics / LG U+ CAPL-6000.
+# Build OpenWrt 25.12.6 for the Hanbit Electronics / LG U+ CAPL-6000.
 # Run from a checkout of this repository; the images land in ./out/.
 #
 # Everything is copied to out/build.log as it runs, so a failed job can be
@@ -11,12 +11,8 @@ REPO_DIR="$(cd "$(dirname "$0")" && pwd)"
 OUT="$REPO_DIR/out"
 LOG="$OUT/build.log"
 OWRT="$REPO_DIR/openwrt"
-OPENWRT_TAG="v23.05.6"
+OPENWRT_TAG="v25.12.6"
 
-# Our own packages come from their own repository as a feed, pinned to a tag.
-# A branch would let the same commit build different images over time.
-ROUTERPLUS_FEED_REPO="https://github.com/mustafa-gamal-ai/router-plus-openwrt.git"
-ROUTERPLUS_FEED_REF="v0.1.3"
 IMAGE_LIMIT_KIB=15232
 IMAGE_PREFIX="openwrt-ath79-generic-hanbit_capl-6000"
 INITRAMFS="$IMAGE_PREFIX-initramfs-kernel.bin"
@@ -126,15 +122,31 @@ say "apply the Breed variant (same rootfs, no vendor header)"
 git apply --verbose "$REPO_DIR/0002-ath79-add-hanbit-capl-6000-breed-variant.patch" ||
 	fail "the Breed variant patch does not apply on top of the board patch"
 
+say "rootfs overlay"
+# files/ is OpenWrt's own override directory: whatever is under it lands in the
+# image rootfs after every package is installed. That is how the three ACCEPT
+# rules for SSH, HTTP and HTTPS end up in the shipped /etc/config/firewall
+# itself, instead of only appearing after the first-boot hook has run.
+# Shipping that file from a package would be a conffile clash with firewall4,
+# which owns /etc/config/firewall.
+[ -d "$REPO_DIR/files" ] || fail "no files/ overlay in the repository"
+mkdir -p "$OWRT/files"
+cp -a "$REPO_DIR/files/." "$OWRT/files/"
+
 say "vendored packages"
-cp -a "$REPO_DIR/package/ratelimit" package/ratelimit
-cp -a "$REPO_DIR/package/capl6000-defaults" package/capl6000-defaults
-ls -l package/ratelimit/Makefile package/capl6000-defaults/Makefile
+# Everything the image adds to the release lives here, in this repository, and
+# not in a feed pinned to a tag somewhere else. The Router+ feed is gone: its
+# tunnel package is replaced by the product layer below, and its defaults
+# package is vendored so a tag in another repository cannot change this image.
+for p in ratelimit capl6000-defaults routerplus-defaults capl6000-product; do
+	cp -a "$REPO_DIR/package/$p" "package/$p"
+	ls -l "package/$p/Makefile" || fail "vendored package $p has no Makefile"
+done
 
 say "LLVM/BPF toolchain"
 # uspot's Kconfig dependency is @HAS_BPF_TOOLCHAIN, and uspot compiles an
-# eBPF classifier at build time. On 23.05 the symbol is set by exactly two
-# things: a prebuilt llvm-bpf/ tree at the top of the source tree
+# eBPF classifier at build time. On 25.12, as on 23.05, the symbol is set by
+# exactly two things: a prebuilt llvm-bpf/ tree at the top of the source tree
 # (USE_LLVM_PREBUILT, which defaults on when llvm-bpf/.llvm-version exists),
 # or an LLVM built from source (USE_LLVM_BUILD, which needs BUILDBOT). None
 # of the USE_LLVM_* symbols has a prompt, so the seed config cannot select
@@ -172,16 +184,12 @@ if ! prepare_llvm_bpf; then
 fi
 
 say "feeds"
-# The release's own feed list stays exactly as it ships; our line is appended
-# and pinned to a tag. This is the only place our packages enter the tree.
+# The release's own feed list, unmodified. This image takes nothing from the
+# Router+ feed any more: the tunnel package is gone and its defaults are
+# vendored above, so the only feeds are the ones the release ships.
 cp feeds.conf.default feeds.conf || fail "no feeds.conf.default in the tree"
-echo "src-git routerplus $ROUTERPLUS_FEED_REPO^$ROUTERPLUS_FEED_REF" >>feeds.conf
-grep '^src-git routerplus ' feeds.conf
 run_limited "$TMO_SETUP" "feeds update -a" ./scripts/feeds update -a
 run_limited "$TMO_SETUP" "feeds install -a" ./scripts/feeds install -a
-[ -d package/feeds/routerplus/routerplus-tunnel ] ||
-	fail "the routerplus feed did not install: check $ROUTERPLUS_FEED_REF in $ROUTERPLUS_FEED_REPO"
-ls -l package/feeds/routerplus/
 
 say "configure"
 cp "$REPO_DIR/capl6000-seed.config" .config

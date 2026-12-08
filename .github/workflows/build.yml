@@ -21,7 +21,7 @@ jobs:
     env:
       # The OpenWrt release the build is for. It is part of every cache key:
       # a tree built for one release must never be restored into another.
-      OWRT_TAG: v23.05.6
+      OWRT_TAG: v25.12.6
       # Manual salt. Bump it to start from cold caches after a change the
       # seed-config hash cannot see, such as a runner image or toolchain bump.
       CACHE_SALT: v1
@@ -84,7 +84,7 @@ jobs:
       - name: Upload images
         uses: actions/upload-artifact@v4
         with:
-          name: capl6000-openwrt-23.05.6
+          name: capl6000-openwrt-25.12.6
           path: |
             out/*.bin
             out/checksums.txt

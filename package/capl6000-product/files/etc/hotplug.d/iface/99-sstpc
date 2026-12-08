@@ -1,0 +1,8 @@
+#!/bin/sh
+# Restart the tunnel whenever the WAN goes down or comes back: the SSTP
+# session is bound to the uplink's address and does not survive it changing.
+
+[ "$INTERFACE" = "wan" ] || exit 0
+[ "$ACTION" = "ifdown" ] && /etc/init.d/sstpc-service stop
+[ "$ACTION" = "ifup" ] && /etc/init.d/sstpc-service restart
+exit 0

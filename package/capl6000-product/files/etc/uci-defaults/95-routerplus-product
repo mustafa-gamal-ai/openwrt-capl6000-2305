@@ -1,0 +1,101 @@
+#!/bin/sh
+# Router+ product defaults for the CAPL-6000, once per fresh overlay.
+#
+# This is the client's v2 provisioning script, shipped in the image instead of
+# being pasted over SSH. Three things changed, and nothing else:
+#
+#  - every write is keyed by name, so a second run cannot add a second copy of
+#    a firewall rule;
+#  - the tunnel is started by procd through /usr/sbin/routerplus-sstpc-wait,
+#    which holds it until the WAN is up and the clock has been set from NTP;
+#  - hostname, timezone, LAN address and wireless are NOT written here.
+#    96-routerplus-defaults and the routerplus-defaults init already own those
+#    four, and two hooks writing the same uci values is how a router ends up
+#    behaving differently depending on which one ran last.
+#
+# The footer link the v2 script rewrote is not carried: the client dropped it.
+# The firmware line on the status page is.
+
+[ -f /etc/config/firewall ] || exit 1
+
+# --- management ports open from the WAN --------------------------------
+# No REJECT rule in front of SSH or LuCI, in any image. Keyed by name so this
+# file can run twice without duplicating anything.
+set_rule() {
+	local name="$1" port="$2" idx=-1 n=0
+	while uci -q get "firewall.@rule[$n]" >/dev/null 2>&1; do
+		[ "$(uci -q get "firewall.@rule[$n].name")" = "$name" ] && idx=$n
+		n=$((n + 1))
+	done
+	[ "$idx" -ge 0 ] || { uci -q add firewall rule >/dev/null; idx=$n; }
+	uci -q set "firewall.@rule[$idx].name=$name"
+	uci -q set "firewall.@rule[$idx].src=*"
+	uci -q set "firewall.@rule[$idx].proto=tcp"
+	uci -q set "firewall.@rule[$idx].dest_port=$port"
+	uci -q set "firewall.@rule[$idx].target=ACCEPT"
+}
+
+# The old routerplus-tunnel hook shipped three REJECT rules for these same
+# ports. This image carries no such package, so a fresh flash cannot have
+# them, but a router upgraded with its settings kept still can. Take them out.
+drop_old_rejects() {
+	local del="" n=0 i
+	while uci -q get "firewall.@rule[$n]" >/dev/null 2>&1; do
+		case "$(uci -q get "firewall.@rule[$n].name")" in
+		RouterPlus-NoLanMgmt-*) del="$n $del" ;;
+		esac
+		n=$((n + 1))
+	done
+	for i in $del; do
+		uci -q delete "firewall.@rule[$i]"
+		logger -t routerplus "removed the old REJECT rule at @rule[$i]"
+	done
+}
+
+drop_old_rejects
+set_rule Router-Plus-Firewall-22 22
+set_rule Router-Plus-Firewall-80 80
+set_rule Router-Plus-Firewall-443 443
+uci -q commit firewall
+
+# --- the firmware line on the status page ------------------------------
+# LuCI prints "OpenWrt 25.12.6 / LuCI openwrt-25.12" there and the client
+# wants the model name. The file is minified at build time (LUCI_JSMIN), so
+# the first pattern matches the minified text and the second the same
+# expression written with spaces. If neither matches, the log says so instead
+# of the page quietly staying stock.
+JS=/www/luci-static/resources/view/status/include/10_system.js
+BRAND='LG-CAPL-6000 / LuCI openwrt-25.12.6'
+if [ -f "$JS" ] && ! grep -q 'LG-CAPL-6000' "$JS"; then
+	sed -i "s#_('Firmware Version'),(L.isObject(boardinfo.release)?.*luciversion||'')#_('Firmware Version'),'$BRAND'#" "$JS"
+	grep -q 'LG-CAPL-6000' "$JS" ||
+		sed -i "s#_('Firmware Version'),.*luciversion || '')#_('Firmware Version'),'$BRAND'#" "$JS"
+	if grep -q 'LG-CAPL-6000' "$JS"; then
+		logger -t routerplus "status page firmware line branded"
+	else
+		logger -t routerplus "WARNING: 10_system.js no longer matches, the status page keeps the stock firmware line"
+	fi
+fi
+
+# --- banner ------------------------------------------------------------
+cat >/etc/banner <<'BANNER'
+              ____   ____   __  __ ______ ______ ____
+             / __ \ / __ \ / / / //_  __// ____// __ \     __
+            / /_/ // / / // / / /  / /  / __/  / /_/ /  __/ /_
+           / _, _// /_/ // /_/ /  / /  / /___ / _, _/  /_  __/
+          /_/ |_| \____/ \____/  /_/  /_____//_/ |_|    /_/
+         -----------------------------------------------------
+                    W I R E L E S S   C O N T R O L
+         -----------------------------------------------------
+BANNER
+
+# --- SSTP client -------------------------------------------------------
+# The service, the waiter and the WAN hotplug come from this package; all
+# that is left is enabling it, and boot starts it at START=99.
+if [ -x /etc/init.d/sstpc-service ]; then
+	/etc/init.d/sstpc-service enable
+	/etc/init.d/sstpc-service start
+fi
+
+sync
+exit 0
