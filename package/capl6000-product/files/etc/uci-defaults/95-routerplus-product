@@ -77,6 +77,32 @@ if [ -f "$JS" ] && ! grep -q 'LG-CAPL-6000' "$JS"; then
 	fi
 fi
 
+# --- footer ------------------------------------------------------------
+# The bootstrap theme footer reads "Powered by LuCI (...) / OpenWrt 25.12.6
+# (...)". This puts back exactly what the v2 script had: the Router-Plus name
+# with the Router-Plus.com link and the OpenWrt link. Nothing else in the
+# footer changes.
+#
+# awk rather than the v2 script's sed range: "c\" with the text on the same
+# line is a GNU extension and the router's sed is busybox. The block replaced
+# is the first <span>..</span> in the file, which is the footer's; nothing
+# after it is touched.
+FOOT=/usr/share/ucode/luci/template/themes/bootstrap/footer.ut
+FOOTER='<span>Powered by <a href="https://router-plus.com" target="_blank" rel="noreferrer">Router-Plus.com</a> / <a href="https://openwrt.org" target="_blank" rel="noreferrer">OpenWrt</a></span>'
+if [ -f "$FOOT" ] && grep -q '</span>' "$FOOT" && ! grep -q 'router-plus.com' "$FOOT"; then
+	awk -v line="$FOOTER" '
+		skip == 0 && /<span>/ { print "\t\t\t" line; skip = 1; next }
+		skip == 1 && /<\/span>/ { skip = 2; next }
+		skip == 1 { next }
+		{ print }
+	' "$FOOT" >"$FOOT.new" && mv "$FOOT.new" "$FOOT"
+	if grep -q 'router-plus.com' "$FOOT"; then
+		logger -t routerplus "footer branded Router-Plus.com"
+	else
+		logger -t routerplus "WARNING: footer.ut has no <span> block to rewrite, the footer stays stock"
+	fi
+fi
+
 # --- banner ------------------------------------------------------------
 cat >/etc/banner <<'BANNER'
               ____   ____   __  __ ______ ______ ____
