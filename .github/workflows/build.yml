@@ -18,8 +18,54 @@ jobs:
   build:
     runs-on: ubuntu-22.04
     timeout-minutes: 350
+    env:
+      # The OpenWrt release the build is for. It is part of every cache key:
+      # a tree built for one release must never be restored into another.
+      OWRT_TAG: v23.05.6
+      # Manual salt. Bump it to start from cold caches after a change the
+      # seed-config hash cannot see, such as a runner image or toolchain bump.
+      CACHE_SALT: v1
     steps:
       - uses: actions/checkout@v4
+
+      # The build needs roughly 25 GB, and a cache restore happens before
+      # build.sh's own cleanup would run, so the space is freed first. build.sh
+      # repeats this; running it twice is harmless.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/lib/node_modules \
+            /opt/az /opt/pipx
+          sudo apt-get clean
+          df -h /
+
+      # The package source tarballs. Keyed on the seed config, because the seed
+      # config decides which packages, and so which tarballs, the build asks
+      # for. Any older cache for this release is still a useful start: extra
+      # tarballs are harmless and a missing one is simply downloaded.
+      - name: Cache package downloads
+        uses: actions/cache@v4
+        with:
+          path: openwrt/dl
+          key: owrt-dl-${{ env.OWRT_TAG }}-${{ hashFiles('capl6000-seed.config') }}-${{ env.CACHE_SALT }}
+          restore-keys: |
+            owrt-dl-${{ env.OWRT_TAG }}-
+
+      # The compiled toolchain, the host tools and the build trees: the part
+      # that costs 20+ minutes to rebuild. The restore keys fall back in two
+      # steps, first to an older cache with the same seed config, then to any
+      # cache for this OpenWrt release, so a config change still gets a partial
+      # hit instead of a cold start.
+      - name: Cache toolchain and build tree
+        uses: actions/cache@v4
+        with:
+          path: |
+            openwrt/staging_dir
+            openwrt/build_dir
+          key: owrt-build-${{ env.OWRT_TAG }}-${{ hashFiles('capl6000-seed.config') }}-${{ env.CACHE_SALT }}
+          restore-keys: |
+            owrt-build-${{ env.OWRT_TAG }}-${{ hashFiles('capl6000-seed.config') }}-
+            owrt-build-${{ env.OWRT_TAG }}-
 
       - name: Build images
         run: bash build.sh

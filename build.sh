@@ -88,10 +88,33 @@ run_limited "$TMO_SETUP" "apt-get install build dependencies" \
 	rsync subversion swig time unzip wget xsltproc zlib1g-dev
 
 say "clone OpenWrt $OPENWRT_TAG"
+# The workflow restores a cache into openwrt/ before this script starts: the
+# package downloads (dl/), the compiled toolchain and host tools (staging_dir/)
+# and the build trees (build_dir/). The source itself is still cloned fresh
+# every run, so the tree always matches the tag and the board patches always
+# apply to a clean checkout. The three cached directories are moved aside for
+# the wipe and put back after it, which is what lets a cache hit survive it.
+# On a cold run there is nothing to move and both loops do nothing.
+CACHE_KEEP="$REPO_DIR/.cache-keep"
+rm -rf "$CACHE_KEEP"
+mkdir -p "$CACHE_KEEP"
+for d in dl build_dir staging_dir; do
+	if [ -d "$OWRT/$d" ]; then
+		echo "keeping cached $d"
+		mv "$OWRT/$d" "$CACHE_KEEP/$d"
+	fi
+done
 rm -rf "$OWRT"
 run_limited "$TMO_SETUP" "clone OpenWrt $OPENWRT_TAG" \
 	git clone --depth 1 --branch "$OPENWRT_TAG" \
 	https://github.com/openwrt/openwrt.git "$OWRT"
+for d in dl build_dir staging_dir; do
+	if [ -d "$CACHE_KEEP/$d" ]; then
+		echo "restored cached $d"
+		mv "$CACHE_KEEP/$d" "$OWRT/$d"
+	fi
+done
+rmdir "$CACHE_KEEP" 2>/dev/null || true
 
 say "apply CAPL-6000 board support"
 cd "$OWRT"
