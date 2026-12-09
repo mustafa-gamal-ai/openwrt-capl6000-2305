@@ -59,8 +59,21 @@ start() {
 
 	# Every interface: one SSID on every band, the encryption, and the low-ack
 	# disconnect the client's script set.
+	#
+	# The interface's own disabled flag is the one that keeps the AP down, and
+	# it is a separate option from the device's. 25.12's /lib/wifi/mac80211.uc
+	# writes 'option disabled 1' on the wifi-iface whenever the board declares
+	# no wlan defaults, which is this board: the radio comes up enabled and the
+	# access point still does not start. 23.05 put the flag on the device, so
+	# clearing the device flag alone was enough there and this image shipped
+	# with no WiFi at all.
 	n=0
 	while uci -q get "wireless.@wifi-iface[$n]" >/dev/null 2>&1; do
+		[ "$(uci -q get "wireless.@wifi-iface[$n].disabled")" = "1" ] && {
+			uci -q set "wireless.@wifi-iface[$n].disabled=0"
+			changed=1
+		}
+
 		[ "$(uci -q get "wireless.@wifi-iface[$n].ssid")" = "$SSID" ] || {
 			uci -q set "wireless.@wifi-iface[$n].ssid=$SSID"
 			changed=1
