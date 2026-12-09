@@ -16,6 +16,7 @@ What is in here:
 | `mkhbeimage.py` | Host tool that wraps kernel (and rootfs) in the HBE container the LG bootloader expects. Reimplementation; see below. |
 | `capl6000-seed.config` | Build config: device profile, initramfs + squashfs images, luci, luci-ssl, uspot, uspot-www, dnsmasq-full, USB storage. |
 | `.github/workflows/build.yml` | Builds everything on a GitHub runner and uploads the images as artifacts. |
+| `docs/root-password.md` | Where the root password on a shipped unit comes from, why no unit gets a per-unit one today, and how to audit which units still have the image default. Read it before answering that question from memory. |
 
 ## Build
 
