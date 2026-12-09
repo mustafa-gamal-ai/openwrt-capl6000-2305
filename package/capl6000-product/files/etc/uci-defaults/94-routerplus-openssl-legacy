@@ -1,0 +1,27 @@
+#!/bin/sh
+# Router+ : enable the OpenSSL legacy provider on a fresh flash.
+#
+# sstpc builds the MS-CHAP NT hash with MD4, and OpenSSL 3 keeps MD4 in the
+# legacy provider. libopenssl-legacy ships /usr/lib/ossl-modules/legacy.so and
+# its post-install appends the uci block below. This hook exists so the state
+# does not depend on that post-install having run inside the image build: it
+# only acts when the module is actually installed, and it is a no-op when the
+# block is already there.
+#
+# The provider is loaded by sstpc itself (it calls OSSL_PROVIDER_load with
+# "legacy"), so nothing here needs /var/etc/ssl/providers.cnf to exist. The
+# openssl init is enabled anyway, because that file is what any other OpenSSL
+# consumer on the box reads.
+
+[ -f /usr/lib/ossl-modules/legacy.so ] || exit 0
+
+if ! uci -q get openssl.legacy >/dev/null; then
+	uci -q set openssl.legacy=provider || exit 1
+	uci -q set openssl.legacy.enabled='1' || exit 1
+	uci -q commit openssl || exit 1
+fi
+
+[ -x /etc/init.d/openssl ] && /etc/init.d/openssl enable >/dev/null 2>&1
+[ -x /etc/init.d/openssl ] && /etc/init.d/openssl reload >/dev/null 2>&1
+
+exit 0
