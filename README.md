@@ -190,3 +190,14 @@ those methods (`client_set`, `client_delete`, `device_delete`, `defaults_set`,
   produces.
 * The bootloader is closed; whether it also validates the version bytes is
   unknown. They are set to 23.5.0.0.
+
+## Repository quirk: one file mode differs from the tree it was verified against
+
+`package/capl6000-product/files/etc/uci-defaults/94-routerplus-openssl-legacy`
+is committed with mode `100644` instead of `100755`, because it was added
+through GitHub's web editor, which cannot set the executable bit.
+
+This is cosmetic, not a content difference. The package Makefile installs it
+with `$(INSTALL_BIN)`, which sets `0755` in the image whatever the source mode
+is. A tree comparison against a local checkout will show a mode change on that
+one path and no content change on any path; read it as that.
