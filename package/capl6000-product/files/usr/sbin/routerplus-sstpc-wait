@@ -1,52 +1,79 @@
 #!/bin/sh
-# Wait for the WAN and for a clock from NTP, then exec the SSTP client.
+# Keep an SSTP client running, and keep retrying until one dials.
 #
 # The CAPL-6000 has no RTC battery. On a cold boot the clock starts at the
-# build date, and sstpc then rejects the concentrator's certificate because
-# it is not valid yet. Waiting for NTP first is what makes the tunnel come up
-# on the first boot instead of whenever the clock happens to be right.
+# build date, and sstpc then rejects the concentrator's certificate because it
+# is not valid yet. Setting the clock from NTP before the first dial is what
+# makes the tunnel come up on the first boot instead of whenever the clock
+# happens to be right.
 #
 # Every wait is bounded. A router with no NTP reachable still gets a tunnel,
 # which is what --cert-warn is for.
+#
+# The retry loop is here rather than left to procd's respawn because a unit can
+# be powered on with no uplink at all and get one ten minutes later. procd would
+# restart this script and it would sit out another blind 120 seconds; looping
+# here means the next dial happens as soon as a default route appears.
 
 SERVER=firstconnection.kozow.com
 PASSWORD=01000
 
-# 1. An uplink has to exist before NTP or SSTP can reach anything (max 120 s).
-#
-#    This used to poll the interface named wan, which is only right when the
-#    internet arrives on eth1. A unit whose uplink is a WiFi client, a USB
-#    modem, or any other interface has a default route and no wan interface,
-#    and the old test then sat out the full 120 seconds on every attempt. Any
-#    default route is what sstpc actually needs, and it is what this waits for.
-i=0
-while [ "$i" -lt 60 ]; do
-	ip -4 route show default 2>/dev/null | grep -q . && break
-	sleep 2
-	i=$((i + 1))
+attempt=0
+
+while :; do
+	attempt=$((attempt + 1))
+
+	# 1. An uplink has to exist before NTP or SSTP can reach anything (max
+	#    120 s). Any default route counts: the internet does not always arrive
+	#    on eth1, and a unit whose uplink is a WiFi client or a USB modem has
+	#    a default route and no wan interface.
+	i=0
+	while [ "$i" -lt 60 ]; do
+		ip -4 route show default 2>/dev/null | grep -q . && break
+		sleep 2
+		i=$((i + 1))
+	done
+
+	# Whether there was an uplink when the dial was attempted decides how long
+	# to wait before the next one: a unit with no uplink at all should come back
+	# quickly, a unit whose dial fails with a working uplink should not hammer
+	# the concentrator.
+	had_route=0
+	ip -4 route show default 2>/dev/null | grep -q . && had_route=1
+
+	# 2. Set the clock once from NTP. -q makes ntpd exit after the first reply
+	#    it gets, so this is a one-shot step and not a second NTP daemon.
+	if command -v ntpd >/dev/null 2>&1; then
+		ntpd -n -q -p 0.openwrt.pool.ntp.org -p 1.openwrt.pool.ntp.org >/dev/null 2>&1
+	fi
+
+	# 3. The tunnel name comes from the WAN MAC, not from $RANDOM as the v2
+	#    script had it. The name is what the concentrator sees, so a router that
+	#    reboots or is factory reset has to present the same one to be
+	#    recognised again; with a random suffix every restart looked like a new
+	#    router. Recomputed every attempt, because the uplink device can change.
+	wan_dev=$(ubus call network.interface.wan status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null)
+	[ -n "$wan_dev" ] || wan_dev=eth0
+	mac=$(cat "/sys/class/net/$wan_dev/address" 2>/dev/null)
+	suffix=$(printf '%s' "$mac" | tr -d ':' | tr 'A-F' 'a-f' | tail -c 4)
+	[ -n "$suffix" ] || suffix=0000
+	TUNNEL_USER="no-config-ap-$suffix"
+
+	logger -t routerplus "starting sstpc as $TUNNEL_USER, attempt $attempt, clock $(date -u '+%Y-%m-%d %H:%M:%S') UTC"
+
+	# 4. Foreground, not exec: when sstpc exits the loop comes back round and
+	#    waits for an uplink again. procd still owns this script, so a wedged
+	#    or killed instance is restarted by the init script's respawn.
+	/usr/bin/sstpc --cert-warn --save-server-route \
+		--user "$TUNNEL_USER" \
+		--password "$PASSWORD" \
+		"$SERVER" usepeerdns noauth noipdefault
+
+	if [ "$had_route" = "1" ]; then
+		delay=10
+	else
+		delay=2
+	fi
+	logger -t routerplus "sstpc exited on attempt $attempt, retrying in ${delay}s"
+	sleep $delay
 done
-
-# 2. Set the clock once from NTP. -q makes ntpd exit after the first reply it
-#    gets, so this is a one-shot step and not a second NTP daemon.
-if command -v ntpd >/dev/null 2>&1; then
-	ntpd -n -q -p 0.openwrt.pool.ntp.org -p 1.openwrt.pool.ntp.org >/dev/null 2>&1
-fi
-
-# 3. The tunnel name comes from the WAN MAC, not from $RANDOM as the v2 script
-#    had it. The name is what the concentrator sees, so a router that reboots or
-#    is factory reset has to present the same one to be recognised again; with
-#    a random suffix every restart looked like a new router.
-wan_dev=$(ubus call network.interface.wan status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null)
-[ -n "$wan_dev" ] || wan_dev=eth0
-mac=$(cat "/sys/class/net/$wan_dev/address" 2>/dev/null)
-suffix=$(printf '%s' "$mac" | tr -d ':' | tr 'A-F' 'a-f' | tail -c 4)
-[ -n "$suffix" ] || suffix=0000
-TUNNEL_USER="no-config-ap-$suffix"
-
-logger -t routerplus "starting sstpc as $TUNNEL_USER, clock $(date -u '+%Y-%m-%d %H:%M:%S') UTC"
-
-# 4. exec, so the process procd tracks is the client itself.
-exec /usr/bin/sstpc --cert-warn --save-server-route \
-	--user "$TUNNEL_USER" \
-	--password "$PASSWORD" \
-	"$SERVER" usepeerdns noauth noipdefault
