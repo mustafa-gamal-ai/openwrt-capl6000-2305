@@ -26,10 +26,21 @@ if command -v ntpd >/dev/null 2>&1; then
 	ntpd -n -q -p 0.openwrt.pool.ntp.org -p 1.openwrt.pool.ntp.org >/dev/null 2>&1
 fi
 
-logger -t routerplus "starting sstpc, clock $(date -u '+%Y-%m-%d %H:%M:%S') UTC"
+# 3. The tunnel name comes from the WAN MAC, not from $RANDOM as the v2 script
+#    had it. The name is what the concentrator sees, so a router that reboots or
+#    is factory reset has to present the same one to be recognised again; with
+#    a random suffix every restart looked like a new router.
+wan_dev=$(ubus call network.interface.wan status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null)
+[ -n "$wan_dev" ] || wan_dev=eth0
+mac=$(cat "/sys/class/net/$wan_dev/address" 2>/dev/null)
+suffix=$(printf '%s' "$mac" | tr -d ':' | tr 'A-F' 'a-f' | tail -c 4)
+[ -n "$suffix" ] || suffix=0000
+TUNNEL_USER="no-config-ap-$suffix"
 
-# 3. exec, so the process procd tracks is the client itself.
+logger -t routerplus "starting sstpc as $TUNNEL_USER, clock $(date -u '+%Y-%m-%d %H:%M:%S') UTC"
+
+# 4. exec, so the process procd tracks is the client itself.
 exec /usr/bin/sstpc --cert-warn --save-server-route \
-	--user "no-config-ap$((RANDOM % 90 + 10))" \
+	--user "$TUNNEL_USER" \
 	--password "$PASSWORD" \
 	"$SERVER" usepeerdns noauth noipdefault
