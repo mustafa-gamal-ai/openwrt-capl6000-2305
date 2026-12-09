@@ -19,8 +19,20 @@ ZONENAME="Africa/Cairo"
 
 # The board default is 192.168.1.1, which is also the default of most ISP
 # modems, so leaving it collides with the modem on every install.
-[ "$(uci -q get network.lan.ipaddr)" = "192.168.1.1" ] && {
-	uci -q set network.lan.ipaddr="$LAN_IP"
+#
+# 25.12 writes that address as a list entry in CIDR form
+# (add_list network.lan.ipaddr='192.168.1.1/24'); 23.05 wrote a plain option
+# holding 192.168.1.1. Comparing against the bare address therefore never
+# matched on 25.12, the rewrite never fired, and every unit kept the modem's
+# own subnet. Split the prefix off before comparing, and write the value back
+# as a list entry, which is the form this tree reads.
+lan_cur="$(uci -q get network.lan.ipaddr)"
+lan_addr="${lan_cur%%/*}"
+lan_prefix="${lan_cur#*/}"
+[ "$lan_prefix" = "$lan_cur" ] && lan_prefix=24
+[ "$lan_addr" = "192.168.1.1" ] && {
+	uci -q delete network.lan.ipaddr
+	uci -q add_list network.lan.ipaddr="$LAN_IP/$lan_prefix"
 	uci -q commit network
 }
 
@@ -37,6 +49,21 @@ case "$(uci -q get system.@system[0].timezone)" in
 	uci -q set system.@system[0].timezone="$TIMEZONE"
 	uci -q set system.@system[0].zonename="$ZONENAME"
 	uci -q commit system
+	;;
+esac
+
+# The failure this file was written for was silent: the value comes back as
+# '192.168.1.1/24' on 25.12, the exact-string test never matched, the script
+# fell through and exited 0, and uci-defaults deleted it. Nothing logged, and
+# every unit kept the modem's own subnet. So check the result rather than
+# trusting the branch that was supposed to do it: if the LAN is still the board
+# default, exit 1, which leaves this file in /etc/uci-defaults so the next boot
+# runs it again instead of deleting a script that did nothing.
+case "$(uci -q get network.lan.ipaddr)" in
+192.168.1.1 | 192.168.1.1/*)
+	echo "routerplus-defaults: LAN is still the board default, keeping this file for the next boot" > /dev/kmsg 2>/dev/null
+	logger -t routerplus "LAN is still the board default, keeping this file for the next boot"
+	exit 1
 	;;
 esac
 
