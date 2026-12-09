@@ -17,7 +17,8 @@ endef
 define Package/capl6000-defaults/description
  Board-specific defaults for the Hanbit CAPL-6000: point uspot at the client
  facing 'lan' interface (device br-lan) so per-client ratelimiting has a device
- name it can shape.
+ name it can shape, and give the board a LAN address that is not 192.168.1.1,
+ the subnet most ISP modems already use.
 endef
 
 define Build/Configure
@@ -29,6 +30,8 @@ endef
 define Package/capl6000-defaults/install
 	$(INSTALL_DIR) $(1)/etc/uci-defaults
 	$(INSTALL_BIN) ./files/etc/uci-defaults/90-capl6000-uspot $(1)/etc/uci-defaults/90-capl6000-uspot
+	$(INSTALL_DIR) $(1)/etc/board.d
+	$(INSTALL_BIN) ./files/etc/board.d/99-capl6000-lan $(1)/etc/board.d/99-capl6000-lan
 endef
 
 $(eval $(call BuildPackage,capl6000-defaults))

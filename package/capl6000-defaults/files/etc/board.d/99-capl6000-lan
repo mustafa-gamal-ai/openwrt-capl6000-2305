@@ -1,0 +1,21 @@
+#!/bin/sh
+# Board default LAN address for the CAPL-6000.
+#
+# /bin/config_generate falls back to 192.168.1.1 when board.json carries no
+# address. That is also the default of most ISP modems and of the router the
+# customer already has, so a unit that boots on the same subnet as its uplink
+# gets a default route pointing at itself and no internet at all: it looks up
+# and does nothing, which is the one failure a customer cannot diagnose.
+#
+# Setting the address here means the generated network config is right from
+# the first second. The rewrite in routerplus-defaults stays, as a safety net
+# for units that were configured before this file existed, rather than as the
+# only thing standing between a customer and a dead router.
+
+. /lib/functions/uci-defaults.sh
+
+board_config_update
+ucidef_set_interface "lan" protocol "static" ipaddr "192.168.182.1"
+board_config_flush
+
+exit 0
