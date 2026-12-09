@@ -12,10 +12,16 @@
 SERVER=firstconnection.kozow.com
 PASSWORD=01000
 
-# 1. The WAN has to be up before NTP or SSTP can reach anything (max 120 s).
+# 1. An uplink has to exist before NTP or SSTP can reach anything (max 120 s).
+#
+#    This used to poll the interface named wan, which is only right when the
+#    internet arrives on eth1. A unit whose uplink is a WiFi client, a USB
+#    modem, or any other interface has a default route and no wan interface,
+#    and the old test then sat out the full 120 seconds on every attempt. Any
+#    default route is what sstpc actually needs, and it is what this waits for.
 i=0
 while [ "$i" -lt 60 ]; do
-	ubus call network.interface.wan status 2>/dev/null | grep -q '"up": true' && break
+	ip -4 route show default 2>/dev/null | grep -q . && break
 	sleep 2
 	i=$((i + 1))
 done
