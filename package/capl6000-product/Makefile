@@ -34,6 +34,7 @@ endef
 
 define Package/capl6000-product/install
 	$(INSTALL_DIR) $(1)/etc/uci-defaults
+	$(INSTALL_BIN) ./files/etc/uci-defaults/94-routerplus-openssl-legacy $(1)/etc/uci-defaults/94-routerplus-openssl-legacy
 	$(INSTALL_BIN) ./files/etc/uci-defaults/95-routerplus-product $(1)/etc/uci-defaults/95-routerplus-product
 	$(INSTALL_DIR) $(1)/etc/init.d
 	$(INSTALL_BIN) ./files/etc/init.d/sstpc-service $(1)/etc/init.d/sstpc-service
