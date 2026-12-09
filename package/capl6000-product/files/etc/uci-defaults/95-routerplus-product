@@ -18,6 +18,32 @@
 
 [ -f /etc/config/firewall ] || exit 1
 
+# --- root password -----------------------------------------------------
+# The image ships /etc/shadow with an empty root password and dropbear with
+# PasswordAuth on. On 23.05 the tunnel hook's three REJECT rules kept port 22
+# shut until the tunnel was up; this image opens 22, 80 and 443 from the first
+# second, so an empty root password would be a root shell on the internet.
+#
+# This hook runs from S10boot, which is before S19dropbear and S50uhttpd, so
+# the password is in place before anything can log in. It is written only
+# where no password is set, so a technician's own password survives a
+# keep-settings upgrade. Stage 1 of the server onboarding still sets it from
+# env afterwards; this is what makes the box safe before Stage 1 has run.
+#
+# The echo-twice pipe is OpenWrt's own idiom (see /etc/uci-defaults/50-root-passwd);
+# busybox passwd has no non-interactive flag and this image has no chpasswd.
+ROOTPW=01000
+if [ -z "$(awk -F: '$1 == "root" { print $2 }' /etc/shadow)" ]; then
+	(echo "$ROOTPW"; sleep 1; echo "$ROOTPW") | passwd root >/dev/null 2>&1
+	if [ -n "$(awk -F: '$1 == "root" { print $2 }' /etc/shadow)" ]; then
+		logger -t routerplus "root password set from the image default"
+	else
+		logger -t routerplus "WARNING: root password is still empty, passwd did not take it"
+	fi
+else
+	logger -t routerplus "root password already set, left alone"
+fi
+
 # --- management ports open from the WAN --------------------------------
 # No REJECT rule in front of SSH or LuCI, in any image. Keyed by name so this
 # file can run twice without duplicating anything.
