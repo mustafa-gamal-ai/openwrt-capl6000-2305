@@ -41,6 +41,8 @@ define Package/capl6000-product/install
 	$(INSTALL_BIN) ./files/usr/sbin/routerplus-sstpc-wait $(1)/usr/sbin/routerplus-sstpc-wait
 	$(INSTALL_DIR) $(1)/etc/hotplug.d/iface
 	$(INSTALL_BIN) ./files/etc/hotplug.d/iface/99-sstpc $(1)/etc/hotplug.d/iface/99-sstpc
+	$(INSTALL_DIR) $(1)/lib/upgrade/keep.d
+	$(INSTALL_DATA) ./files/lib/upgrade/keep.d/routerplus $(1)/lib/upgrade/keep.d/routerplus
 endef
 
 $(eval $(call BuildPackage,capl6000-product))

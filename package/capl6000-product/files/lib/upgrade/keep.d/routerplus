@@ -1,0 +1,15 @@
+# Files the provisioning step changes on a router that is already in service.
+#
+# sysupgrade rebuilds /etc from the new image and carries over only what is
+# listed in /etc/sysupgrade.conf or in a file here. All three of these belong
+# to the capl6000-product package and none is a conffile, so without this list
+# an upgrade throws away whatever the server wrote into them: the init script
+# goes back to the image's copy, the router dials the pre-config concentrator
+# (firstconnection.kozow.com) as no-config-ap-<hex>, and the server sees only
+# "no tunnel" with nothing in any log pointing at why.
+#
+# Only files that were actually modified are in the overlay, so listing them
+# costs nothing on a router nobody has touched: the image's own copy is used.
+/etc/init.d/sstpc-service
+/usr/sbin/routerplus-sstpc-wait
+/etc/hotplug.d/iface/99-sstpc
