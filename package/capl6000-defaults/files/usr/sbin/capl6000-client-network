@@ -250,6 +250,7 @@ ensure_ap() {
 
 cmd="${1:-report}"
 own="$(owner)"
+bind_failed=0
 
 if [ "$cmd" = "ensure" ] && [ "$own" != "server" ]; then
 	ensure_network || exit 1
@@ -262,8 +263,10 @@ if [ "$cmd" = "ensure" ] && [ "$own" != "server" ]; then
 	# access point has a network of its own, point it there instead of waiting for
 	# the next interface hotplug to notice.
 	if [ -x /usr/sbin/capl6000-uspot-bind ]; then
-		/usr/sbin/capl6000-uspot-bind ||
+		/usr/sbin/capl6000-uspot-bind || {
 			report "uspot is still bound to the wrong network after the client network was set up"
+			bind_failed=1
+		}
 	fi
 fi
 
@@ -326,5 +329,12 @@ server)
 	exit 1
 	;;
 esac
+
+# A uspot that is still on the wrong network fails this run even though
+# everything above it worked. 91-capl6000-captive deletes itself when it exits 0,
+# and a unit left shaping the wrong device would have nothing left to try again
+# on the next boot. The report above is written either way, so the log says what
+# happened even when this exits 0.
+[ "$bind_failed" = "1" ] && exit 1
 
 exit 0
