@@ -12,13 +12,37 @@
 # "legacy"), so nothing here needs /var/etc/ssl/providers.cnf to exist. The
 # openssl init is enabled anyway, because that file is what any other OpenSSL
 # consumer on the box reads.
+#
+# A build that drops libopenssl-legacy used to make this hook exit 0 without a
+# word, and /etc/init.d/boot then deleted it: sstpc died with "Could not create
+# password hash", the Crypto Binding was rejected, and nothing on the box named
+# the missing module. That silence cost a day to find. A missing module is now
+# one clear line in the boot log and a non-zero exit, which keeps this hook for
+# the next boot instead of deleting it.
 
-[ -f /usr/lib/ossl-modules/legacy.so ] || exit 0
+LEGACY=/usr/lib/ossl-modules/legacy.so
+
+report() {
+	echo "94-routerplus-openssl-legacy: $*" > /dev/kmsg 2>/dev/null
+	logger -t routerplus "openssl legacy hook: $*"
+}
+
+if [ ! -f "$LEGACY" ]; then
+	report "$LEGACY is missing: libopenssl-legacy is not in this image, sstpc cannot build the MS-CHAP NT hash and the dial will fail"
+	exit 1
+fi
 
 if ! uci -q get openssl.legacy >/dev/null; then
 	uci -q set openssl.legacy=provider || exit 1
 	uci -q set openssl.legacy.enabled='1' || exit 1
 	uci -q commit openssl || exit 1
+fi
+
+# Read back the block this hook exists to guarantee, rather than trusting the
+# branch above.
+if [ "$(uci -q get openssl.legacy.enabled)" != "1" ]; then
+	report "openssl.legacy.enabled is '$(uci -q get openssl.legacy.enabled)' after commit, expected 1"
+	exit 1
 fi
 
 [ -x /etc/init.d/openssl ] && /etc/init.d/openssl enable >/dev/null 2>&1

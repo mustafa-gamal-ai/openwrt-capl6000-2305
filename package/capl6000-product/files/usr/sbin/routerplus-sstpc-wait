@@ -23,6 +23,14 @@ attempt=0
 while :; do
 	attempt=$((attempt + 1))
 
+	# sstpc builds the MS-CHAP NT hash with MD4, and OpenSSL 3 keeps MD4 in
+	# the legacy provider. When that module is not in the image the dial fails
+	# with nothing in any log naming the cause, so say it once per run of this
+	# script. 94-routerplus-openssl-legacy reports the same thing at boot.
+	if [ "$attempt" = "1" ] && [ ! -f /usr/lib/ossl-modules/legacy.so ]; then
+		logger -t routerplus "WARNING: /usr/lib/ossl-modules/legacy.so is missing, sstpc cannot build the MS-CHAP NT hash and the dial will fail"
+	fi
+
 	# 1. An uplink has to exist before NTP or SSTP can reach anything (max
 	#    120 s). Any default route counts: the internet does not always arrive
 	#    on eth1, and a unit whose uplink is a WiFi client or a USB modem has
