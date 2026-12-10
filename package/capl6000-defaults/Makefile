@@ -21,6 +21,10 @@ define Package/capl6000-defaults/description
  the subnet most ISP modems already use.
 endef
 
+define Package/capl6000-defaults/conffiles
+/etc/config/capl6000
+endef
+
 define Build/Configure
 endef
 
@@ -28,6 +32,8 @@ define Build/Compile
 endef
 
 define Package/capl6000-defaults/install
+	$(INSTALL_DIR) $(1)/etc/config
+	$(INSTALL_CONF) ./files/etc/config/capl6000 $(1)/etc/config/capl6000
 	$(INSTALL_DIR) $(1)/etc/uci-defaults
 	$(INSTALL_BIN) ./files/etc/uci-defaults/90-capl6000-uspot $(1)/etc/uci-defaults/90-capl6000-uspot
 	$(INSTALL_BIN) ./files/etc/uci-defaults/91-capl6000-captive $(1)/etc/uci-defaults/91-capl6000-captive

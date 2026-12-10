@@ -69,6 +69,16 @@ owner() {
 
 set_state() {
 	[ "$(uci -q get "$STATE_PKG.$STATE_SEC.$STATE_OPT")" = "$1" ] && return 0
+
+	# The record lives in its own config file, and the package ships it with the
+	# section in it. A unit that was flashed without that file, or whose config
+	# was wiped, has neither, and uci will not write an option into a section that
+	# does not exist. Create the file when it is missing - appending, so a file
+	# that is there keeps everything in it - then the section, then the option.
+	[ -f "/etc/config/$STATE_PKG" ] || : >> "/etc/config/$STATE_PKG" || return 1
+	uci -q get "$STATE_PKG.$STATE_SEC" >/dev/null 2>&1 ||
+		uci -q set "$STATE_PKG.$STATE_SEC=state" || return 1
+
 	uci -q set "$STATE_PKG.$STATE_SEC.$STATE_OPT=$1" || return 1
 	uci -q commit "$STATE_PKG" || return 1
 	[ "$(uci -q get "$STATE_PKG.$STATE_SEC.$STATE_OPT")" = "$1" ] || return 1

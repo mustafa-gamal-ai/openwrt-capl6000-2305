@@ -1,0 +1,9 @@
+# Where capl6000-client-network records which side owns the WiFi client network.
+# The section is shipped so a first boot has somewhere to write it: the record is
+# read back with
+#
+#	uci get capl6000.state.client_network
+#
+# and the script exits non-zero when it cannot write it. The value is 'image' or
+# 'server' and is set on every run; there is no default here on purpose.
+config state 'state'
