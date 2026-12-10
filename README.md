@@ -1,18 +1,18 @@
-# OpenWrt 23.05 for the Hanbit Electronics / LG U+ CAPL-6000
+# OpenWrt 25.12.6 r33311-981c978eff for the Hanbit Electronics / LG U+ CAPL-6000
 
 Board support for the LG U+ "CAPL-6000" router (Hanbit Electronics, AR7241 +
-AR9287, 16 MB SPI flash, 64 MB RAM, 1 WAN + 4 LAN, 1 USB) on OpenWrt 23.05.x,
+AR9287, 16 MB SPI flash, 64 MB RAM, 1 WAN + 4 LAN, 1 USB) on OpenWrt 25.12.6 r33311-981c978eff,
 forward-ported from the 19.07.3 port at
 <https://github.com/koreapyj/openwrt-capl6000>.
 
 The point of the port is `uspot` (the Router+ captive portal), which needs
-OpenWrt 23.05 or newer.
+OpenWrt 23.05 or newer. This tree builds it on 25.12.6 r33311-981c978eff.
 
 What is in here:
 
 | File | Purpose |
 | --- | --- |
-| `0001-ath79-add-hanbit-capl-6000-support.patch` | DTS, image recipe, board.d network entry, ath9k caldata entry, HBE mtdsplit driver, kernel config, device definition. Applies to tag `v23.05.6`. |
+| `0001-ath79-add-hanbit-capl-6000-support.patch` | DTS, image recipe, board.d network entry, ath9k caldata entry, HBE mtdsplit driver, kernel config, device definition. Applies to tag `v25.12.6`. |
 | `mkhbeimage.py` | Host tool that wraps kernel (and rootfs) in the HBE container the LG bootloader expects. Reimplementation; see below. |
 | `capl6000-seed.config` | Build config: device profile, initramfs + squashfs images, luci, luci-ssl, uspot, uspot-www, dnsmasq-full, USB storage. |
 | `.github/workflows/build.yml` | Builds everything on a GitHub runner and uploads the images as artifacts. |
@@ -23,7 +23,7 @@ What is in here:
 Local (Linux, ~10 GB free, 2 GB+ RAM, needs the usual OpenWrt build deps):
 
 ```sh
-git clone --depth 1 --branch v23.05.6 https://github.com/openwrt/openwrt.git openwrt
+git clone --depth 1 --branch v25.12.6 https://github.com/openwrt/openwrt.git openwrt
 cd openwrt
 git apply ../0001-ath79-add-hanbit-capl-6000-support.patch
 install -m 0755 ../mkhbeimage.py scripts/mkhbeimage.py
