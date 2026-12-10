@@ -139,8 +139,9 @@ single 15232 KiB image and takes over both slots.
 
 uspot does not shape traffic itself. Its README says per-client bandwidth
 restriction works "in conjunction with ratelimit", the separate package by the
-same author. That package is not in the openwrt-23.05 feed (that feed has only
-ratechecker and uspot), so it is vendored here unpatched at a pinned commit:
+same author. The openwrt-25.12 feed carries it at the commit pinned below, and
+it is vendored here anyway, so the build stays pinned to that commit and the
+local rewrite of the daemon's `??=` uses travels with it:
 
     upstream:   https://github.com/f00b4r0/ratelimit  (branch next)
     commit:     125fff7fab6b0f58a17fe1eb1d0a9622d457f6b1  (2025-06-15)
@@ -155,7 +156,9 @@ straight from `files/`, which is why a plain directory copy is enough.
 
 ### The contract uspot calls
 
-uspot (packages feed, openwrt-23.05, PKG_SOURCE_VERSION 8599a96) talks to a
+uspot (the image ships 2026.06.30~87080bfa-r1, from the openwrt-25.12 feed; this
+table was read from 8599a96 and has not been re-checked against the shipped
+version) talks to a
 ubus object named `ratelimit`:
 
 | uspot call | arguments it sends |
@@ -177,9 +180,10 @@ those methods (`client_set`, `client_delete`, `device_delete`, `defaults_set`,
   `eth0`.
 - Limits are unproven until someone sets one and measures throughput on a
   device. Nothing here proves the shaper works.
-- The daemon uses ucode's `??=` operator. 23.05 ships ucode 2023-11-07; whether
-  it parses that syntax is unverified, and a failure would show up when the
-  daemon starts, not at build time.
+- The vendored copy rewrites the daemon's `??=` uses as explicit null checks, and
+  this image's ucode (2026.01.16~85922056-r2) parses the operator anyway; LuCI
+  and firewall use it too. Reverting those edits is Router+'s open decision, not
+  this repository's.
 
 ## Known unknowns
 
