@@ -1,8 +1,49 @@
 #!/bin/sh
-# Restart the tunnel whenever the WAN goes down or comes back: the SSTP
-# session is bound to the uplink's address and does not survive it changing.
+# Restart the tunnel whenever the uplink that carries the default route goes
+# down or comes back: the SSTP session is bound to the uplink's address and does
+# not survive it changing.
+#
+# The uplink is whichever interface holds the default route, not an interface
+# called 'wan'. This used to test "$INTERFACE" = "wan", so on a unit whose uplink
+# is a WiFi client (network 'wwan') or a USB modem the hotplug never fired at
+# all, and the tunnel was not started when the uplink appeared or restarted when
+# it came back.
 
-[ "$INTERFACE" = "wan" ] || exit 0
-[ "$ACTION" = "ifdown" ] && /etc/init.d/sstpc-service stop
-[ "$ACTION" = "ifup" ] && /etc/init.d/sstpc-service restart
+case "$ACTION" in
+ifup|ifdown|ifupdate) ;;
+*) exit 0 ;;
+esac
+
+# The device carrying the default route, or nothing when there is none.
+route_dev() {
+	ip -4 route show default 2>/dev/null | awk '
+		{ for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit } }'
+}
+
+# netifd can fire this before the route for the event has been installed or
+# removed. A second's grace is enough for the default route to be where the
+# event left it, and it keeps the decision below honest.
+sleep 1
+
+dev="$(route_dev)"
+
+if [ -z "$dev" ]; then
+	# No uplink at all. A down event is the tunnel's uplink leaving, so stop.
+	# An up event with no route yet means the waiter should be running and
+	# waiting for one, rather than a tunnel that the matching ifdown stopped
+	# staying down until the next reboot.
+	if [ "$ACTION" = "ifdown" ]; then
+		/etc/init.d/sstpc-service stop
+	else
+		/etc/init.d/sstpc-service restart
+	fi
+	exit 0
+fi
+
+# Some interface holds the default route. Act only when this event was about
+# that interface, so an unrelated interface coming up or going down does not
+# tear down a working tunnel.
+[ -z "$DEVICE" ] || [ "$dev" = "$DEVICE" ] || exit 0
+
+/etc/init.d/sstpc-service restart
 exit 0
