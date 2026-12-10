@@ -4,9 +4,17 @@
 # Runs after wifi config has been generated, because that file does not exist
 # when uci-defaults run at START=10: it is created from the detected radios.
 #
-# The whole file is left alone unless it is still stock. One interface that no
-# longer carries the generated name means a technician has been here, and a
-# site's own SSID, channel or key is not ours to take back on an upgrade.
+# Every decision here is per interface. An interface this image does not manage,
+# such as a STA uplink the server added, is left exactly as it is: a site's own
+# SSID, channel or key is not ours to take back on an upgrade. The access point
+# this image manages is still repaired on every boot.
+#
+# This used to decide for the whole file at once: 'stock' and 'renamed' were
+# computed across every wifi-iface, so a single interface carrying a different
+# SSID set 'renamed' and the hook returned before touching anything, on every
+# boot, forever. On the unit under test, whose STA uplink is exactly that, the
+# AP's own disabled flag was never cleared again after the first boot, and the
+# image stopped repairing its wireless defaults on that unit permanently.
 
 START=99
 
@@ -19,31 +27,36 @@ COUNTRY="EG"
 ENCRYPTION="none"
 KEY=""
 
+# Report a result this script did not intend, through both channels the boot log
+# carries. The LAN-address hook on this image failed silently for exactly this
+# reason: it assumed a config shape, did nothing, and reported nothing.
+report() {
+	echo "routerplus-defaults: $*" > /dev/kmsg 2>/dev/null
+	logger -t routerplus "wireless defaults: $*"
+}
+
+# True when wifi-iface $1 is the access point this image manages: mode ap, and
+# an SSID that is either the generated one or the one this image sets. Anything
+# else was named by someone else and is not ours to rewrite.
+is_managed_ap() {
+	[ "$(uci -q get "wireless.@wifi-iface[$1].mode")" = "ap" ] || return 1
+	case "$(uci -q get "wireless.@wifi-iface[$1].ssid")" in
+	"" | OpenWrt | "$SSID") return 0 ;;
+	esac
+	return 1
+}
+
 start() {
 	[ -f /etc/config/wireless ] || wifi config >/dev/null 2>&1
 	[ -f /etc/config/wireless ] || return 0
 
-	# Every interface has to still carry the generated name. One renamed
-	# interface means a technician has been here, and then none of them are
-	# ours to take back, not even a second radio that is still stock.
-	stock=0
-	renamed=0
-	n=0
-	while uci -q get "wireless.@wifi-iface[$n]" >/dev/null 2>&1; do
-		ssid=$(uci -q get "wireless.@wifi-iface[$n].ssid")
-		if [ -z "$ssid" ] || [ "$ssid" = "OpenWrt" ]; then
-			stock=1
-		else
-			renamed=1
-		fi
-		n=$((n + 1))
-	done
-	[ "$stock" = "1" ] && [ "$renamed" = "0" ] || return 0
-
 	changed=0
+	ap_seen=0
+	managed=0
 
 	# Every radio: the country code, and on. The CAPL-6000 has one 2.4 GHz
-	# radio; a board with a second one gets the same treatment.
+	# radio; a board with a second one gets the same treatment. The country is a
+	# regulatory setting for the radio itself, not a per-site choice.
 	n=0
 	while uci -q get "wireless.@wifi-device[$n]" >/dev/null 2>&1; do
 		[ "$(uci -q get "wireless.@wifi-device[$n].country")" = "$COUNTRY" ] || {
@@ -57,39 +70,46 @@ start() {
 		n=$((n + 1))
 	done
 
-	# Every interface: one SSID on every band, the encryption, and the low-ack
-	# disconnect the client's script set.
+	# The access point this image manages: its disabled flag, its SSID, the
+	# encryption, and the low-ack disconnect the client's script set.
 	#
-	# The interface's own disabled flag is the one that keeps the AP down, and
-	# it is a separate option from the device's. 25.12's /lib/wifi/mac80211.uc
-	# writes 'option disabled 1' on the wifi-iface whenever the board declares
-	# no wlan defaults, which is this board: the radio comes up enabled and the
-	# access point still does not start. 23.05 put the flag on the device, so
-	# clearing the device flag alone was enough there and this image shipped
-	# with no WiFi at all.
+	# The interface's own disabled flag is the one that keeps the AP down, and it
+	# is a separate option from the device's. 25.12's /lib/wifi/mac80211.uc writes
+	# 'option disabled 1' on the wifi-iface whenever the board declares no wlan
+	# defaults, which is this board: the radio comes up enabled and the access
+	# point still does not start. 23.05 put the flag on the device, so clearing
+	# the device flag alone was enough there and this image shipped with no WiFi
+	# at all.
+	#
+	# A STA uplink is deliberately outside this block: forcing our SSID and
+	# 'encryption none' onto it would take down the uplink the tunnel runs over.
 	n=0
 	while uci -q get "wireless.@wifi-iface[$n]" >/dev/null 2>&1; do
-		[ "$(uci -q get "wireless.@wifi-iface[$n].disabled")" = "1" ] && {
-			uci -q set "wireless.@wifi-iface[$n].disabled=0"
-			changed=1
-		}
+		[ "$(uci -q get "wireless.@wifi-iface[$n].mode")" = "ap" ] && ap_seen=1
+		if is_managed_ap "$n"; then
+			managed=1
+			[ "$(uci -q get "wireless.@wifi-iface[$n].disabled")" = "1" ] && {
+				uci -q set "wireless.@wifi-iface[$n].disabled=0"
+				changed=1
+			}
 
-		[ "$(uci -q get "wireless.@wifi-iface[$n].ssid")" = "$SSID" ] || {
-			uci -q set "wireless.@wifi-iface[$n].ssid=$SSID"
-			changed=1
-		}
+			[ "$(uci -q get "wireless.@wifi-iface[$n].ssid")" = "$SSID" ] || {
+				uci -q set "wireless.@wifi-iface[$n].ssid=$SSID"
+				changed=1
+			}
 
-		[ "$(uci -q get "wireless.@wifi-iface[$n].encryption")" = "$ENCRYPTION" ] || {
-			uci -q set "wireless.@wifi-iface[$n].encryption=$ENCRYPTION"
-			[ "$ENCRYPTION" = "psk2" ] &&
-				uci -q set "wireless.@wifi-iface[$n].key=$KEY"
-			changed=1
-		}
+			[ "$(uci -q get "wireless.@wifi-iface[$n].encryption")" = "$ENCRYPTION" ] || {
+				uci -q set "wireless.@wifi-iface[$n].encryption=$ENCRYPTION"
+				[ "$ENCRYPTION" = "psk2" ] &&
+					uci -q set "wireless.@wifi-iface[$n].key=$KEY"
+				changed=1
+			}
 
-		[ "$(uci -q get "wireless.@wifi-iface[$n].disassoc_low_ack")" = "1" ] || {
-			uci -q set "wireless.@wifi-iface[$n].disassoc_low_ack=1"
-			changed=1
-		}
+			[ "$(uci -q get "wireless.@wifi-iface[$n].disassoc_low_ack")" = "1" ] || {
+				uci -q set "wireless.@wifi-iface[$n].disassoc_low_ack=1"
+				changed=1
+			}
+		fi
 		n=$((n + 1))
 	done
 
@@ -98,5 +118,35 @@ start() {
 		wifi reload
 	}
 
-	return 0
+	# No access point in the file at all is not a shape this board produces, and
+	# it means nothing below had anything to repair.
+	if [ "$ap_seen" = "0" ]; then
+		report "no mode=ap interface in /etc/config/wireless, the access point was not repaired"
+		return 1
+	fi
+
+	# An AP that carries a site SSID was named by a technician. Leaving it alone
+	# is the decision this file has always made, so it is not a failure.
+	[ "$managed" = "1" ] || return 0
+
+	# Read back what this boot was supposed to leave behind, instead of trusting
+	# the branches above: that is how the LAN-address hook on this image failed,
+	# silently, on every unit.
+	rc=0
+	n=0
+	while uci -q get "wireless.@wifi-iface[$n]" >/dev/null 2>&1; do
+		if is_managed_ap "$n"; then
+			[ "$(uci -q get "wireless.@wifi-iface[$n].disabled")" = "1" ] && {
+				report "wifi-iface[$n] is still disabled after the repair"
+				rc=1
+			}
+			[ "$(uci -q get "wireless.@wifi-iface[$n].ssid")" = "$SSID" ] || {
+				report "wifi-iface[$n] SSID is '$(uci -q get "wireless.@wifi-iface[$n].ssid")', expected '$SSID'"
+				rc=1
+			}
+		fi
+		n=$((n + 1))
+	done
+
+	return $rc
 }
