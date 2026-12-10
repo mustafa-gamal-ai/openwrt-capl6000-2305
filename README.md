@@ -34,18 +34,20 @@ make -j$(nproc) download
 make -j$(nproc)
 ```
 
-Output lands in `bin/targets/ath79/generic/`:
+The build copies the four images out of `bin/targets/ath79/generic/` under
+names that say which bootloader each one is for, and writes the same list to
+`artifacts.txt` beside them:
 
-* `openwrt-ath79-generic-hanbit_capl-6000-initramfs-kernel.bin`
-* `openwrt-ath79-generic-hanbit_capl-6000-squashfs-sysupgrade.bin`
-* `openwrt-ath79-generic-hanbit_capl-6000-breed-initramfs-kernel.bin`
-* `openwrt-ath79-generic-hanbit_capl-6000-breed-squashfs-sysupgrade.bin`
+* `capl-6000-lg-bootloader-initramfs.bin`
+* `capl-6000-lg-bootloader-sysupgrade.bin`
+* `capl-6000-breed-bootloader-initramfs.bin`
+* `capl-6000-breed-bootloader-sysupgrade.bin`
 
 Which file is for what, and they are not interchangeable:
 
-* **Vendor web UI / vendor bootloader**: the `hanbit_capl-6000-` pair. Both carry the 256-byte HBE header, and the kernel's
+* **Vendor web UI / vendor bootloader**: the `capl-6000-lg-bootloader-` pair. Both carry the 256-byte HBE header, and the kernel's
   `mtdsplit_hanbit` parser needs it to find the rootfs at `rootfs_ofs`.
-* **Breed**: the `hanbit_capl-6000-breed-` pair. The same kernel and rootfs with no HBE header and the firmware partition
+* **Breed**: the `capl-6000-breed-bootloader-` pair. The same kernel and rootfs with no HBE header and the firmware partition
   bound to `denx,uimage`, so the stock ath79 splitters find the uImage at the partition start and the squashfs by magic after
   it. A vendor image flashed from Breed, or a Breed image flashed from the vendor page, boots a kernel with no root.
 
@@ -107,12 +109,12 @@ and CRC-32 check out and falls back to the other one. OpenWrt is built as a
 single 15232 KiB image and takes over both slots.
 
 1. Log in to the vendor web UI, open the firmware upgrade page and upload
-   `...initramfs-kernel.bin`. (On the vendor page the upload form may be
+   `capl-6000-lg-bootloader-initramfs.bin`. (On the vendor page the upload form may be
    hidden behind an iframe; the 19.07 project's README has a snippet that
    injects a form posting to `upgrade.cgi`.)
 2. The device reboots into the initramfs: SSH to `192.168.1.1` (root, no
    password).
-3. `sysupgrade -n /tmp/openwrt-ath79-generic-hanbit_capl-6000-squashfs-sysupgrade.bin`
+3. `sysupgrade -n /tmp/capl-6000-lg-bootloader-sysupgrade.bin`
    (copy it over with `scp`, or `wget` it and pipe to `mtd`), then `reboot`.
 4. Set a root password with `passwd`.
 
