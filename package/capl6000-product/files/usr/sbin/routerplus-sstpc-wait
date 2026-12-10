@@ -47,12 +47,20 @@ while :; do
 		ntpd -n -q -p 0.openwrt.pool.ntp.org -p 1.openwrt.pool.ntp.org >/dev/null 2>&1
 	fi
 
-	# 3. The tunnel name comes from the WAN MAC, not from $RANDOM as the v2
+	# 3. The tunnel name comes from the uplink's MAC, not from $RANDOM as the v2
 	#    script had it. The name is what the concentrator sees, so a router that
 	#    reboots or is factory reset has to present the same one to be
 	#    recognised again; with a random suffix every restart looked like a new
 	#    router. Recomputed every attempt, because the uplink device can change.
-	wan_dev=$(ubus call network.interface.wan status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null)
+	#
+	#    The device is the one carrying the default route. It used to be read
+	#    from network.interface.wan, which only exists on a unit whose uplink is
+	#    called wan: with a WiFi uplink that returned nothing, the name was
+	#    derived from eth0 instead, and eth0 may not be the WAN port and moves
+	#    if the port assignment changes. eth0 stays as the fallback for the case
+	#    where no default route exists yet.
+	wan_dev=$(ip -4 route show default 2>/dev/null | awk '
+		{ for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit } }')
 	[ -n "$wan_dev" ] || wan_dev=eth0
 	mac=$(cat "/sys/class/net/$wan_dev/address" 2>/dev/null)
 	suffix=$(printf '%s' "$mac" | tr -d ':' | tr 'A-F' 'a-f' | tail -c 4)
