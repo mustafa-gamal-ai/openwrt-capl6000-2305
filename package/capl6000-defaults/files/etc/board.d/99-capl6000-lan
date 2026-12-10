@@ -26,9 +26,11 @@ board_config_flush
 # config without this address leaves the unit on the board default, in the
 # modem's own subnet, which is the failure this file exists to prevent.
 #
-# The readback uses the jshn helpers that uci-defaults.sh already sources, not
-# jsonfilter: jsonfilter is a separate package and this image does not select
-# it, so a jsonfilter readback would report a missing address on every boot.
+# The readback uses the jshn helpers that uci-defaults.sh already sources, so it
+# needs nothing beyond the shell board_detect is already running. jsonfilter would
+# work here as well - base-files depends on it, so it is in every image by
+# construction - but jshn keeps the readback in the process that is already
+# running rather than starting a parser for it.
 #
 # It runs in its own subshell so it cannot disturb the JSON state board_detect
 # shares with the scripts it sources, and a non-zero exit here stays inside
