@@ -137,6 +137,73 @@ ensure_zone() {
 	return 1
 }
 
+# A network with no pool hands out no addresses at all. When the server owns the
+# network and left no pool on it, this adds one that fits the network the server
+# built: the address and mask are read from the server's own interface section.
+# Adding a pool is not the same as rewriting the network. The server's address,
+# device and subnet are never touched, and a pool that exists is never rewritten,
+# even when it looks wrong.
+ensure_missing_pool() {
+	n=0
+	while uci -q get "dhcp.@dhcp[$n]" >/dev/null 2>&1; do
+		if [ "$(uci -q get "dhcp.@dhcp[$n].interface")" = "$CAPTIVE" ]; then
+			logger -t routerplus "client network: the server owns '$CAPTIVE' and its pool is start $(uci -q get "dhcp.@dhcp[$n].start") limit $(uci -q get "dhcp.@dhcp[$n].limit"); leaving it as the server wrote it"
+			return 0
+		fi
+		n=$((n + 1))
+	done
+
+	addr="$(uci -q get "network.$CAPTIVE.ipaddr")"
+	addr="${addr%% *}"
+	if [ -z "$addr" ]; then
+		report "the server owns '$CAPTIVE' and it has no address of its own, so no pool can be computed for it: clients on it get no address"
+		return 1
+	fi
+	ip="${addr%%/*}"
+	prefix="${addr#*/}"
+	[ "$prefix" = "$addr" ] && prefix=24
+	case "$ip" in
+	*[!0-9.]*|"")
+		report "the server owns '$CAPTIVE' and its address '$addr' is not an IPv4 address, so no pool can be computed for it"
+		return 1
+		;;
+	esac
+	if [ "$prefix" -lt 16 ] || [ "$prefix" -gt 30 ]; then
+		report "the server owns '$CAPTIVE' with a /$prefix address '$addr'; this unit will not guess a pool for a subnet that size"
+		return 1
+	fi
+
+	base="${ip%.*}"
+	hosts=$(( (1 << (32 - prefix)) - 2 ))
+	first=$POOL_START
+	limit=$(( hosts - first + 1 ))
+	[ "$limit" -gt "$POOL_LIMIT" ] && limit=$POOL_LIMIT
+	if [ "$limit" -lt 10 ]; then
+		first=10
+		limit=$(( hosts - first + 1 ))
+		[ "$limit" -gt "$POOL_LIMIT" ] && limit=$POOL_LIMIT
+	fi
+	if [ "$limit" -lt 2 ]; then
+		report "the server owns '$CAPTIVE' with a /$prefix address and only $hosts usable addresses; no pool fits"
+		return 1
+	fi
+	last=$(( first + limit - 1 ))
+
+	uci -q set "dhcp.$CAPTIVE=dhcp" || return 1
+	uci -q set "dhcp.$CAPTIVE.interface=$CAPTIVE" || return 1
+	uci -q set "dhcp.$CAPTIVE.start=$first" || return 1
+	uci -q set "dhcp.$CAPTIVE.limit=$limit" || return 1
+	uci -q set "dhcp.$CAPTIVE.leasetime=$POOL_LEASE" || return 1
+	uci -q commit dhcp || return 1
+	got="$(uci -q get "dhcp.$CAPTIVE.interface")"
+	[ "$got" = "$CAPTIVE" ] || {
+		report "the pool this unit added points at '$got', expected '$CAPTIVE'"
+		return 1
+	}
+	say "the server owns the WiFi client network '$CAPTIVE' and had no address pool on it, so this unit added one: $base.$first to $base.$last. The server's address, device and subnet are untouched."
+	return 0
+}
+
 # The access point that belongs to the product: mode ap with an SSID this image
 # sets. A site SSID is left alone, the same rule the wireless repair uses.
 managed_ap() {
@@ -251,7 +318,8 @@ server)
 		fi
 		n=$((n + 1))
 	done
-	say "the WiFi client network '$CAPTIVE' belongs to the server, and the access point is on '${ap_net:-nothing}'. This unit is leaving that network exactly as the server configured it."
+	say "the WiFi client network '$CAPTIVE' belongs to the server, and the access point is on '${ap_net:-nothing}'. This unit is leaving the network itself exactly as the server configured it."
+	ensure_missing_pool || exit 1
 	;;
 *)
 	report "there is no client network '$CAPTIVE' on this unit and this image did not create one: WiFi clients have no network to join"
