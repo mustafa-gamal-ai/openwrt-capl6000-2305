@@ -42,9 +42,16 @@ kernel region, which is the range the bootloader checksum covers; the rootfs
 is described only by rootfs_ofs (this is what mtdsplit_hanbit.c needs and it
 keeps the checksummed region identical in meaning to the vendor format).
 
+A Breed bootloader reads the firmware partition as a uImage followed by the
+squashfs and does not understand the header at all, so a Breed image must be
+the bare pair with nothing in front of it. `breed` checks that an image is
+exactly that; `verify` checks the opposite, that an image carries a valid
+header.
+
 Usage:
   mkhbeimage.py [options] KERNEL [ROOTFS] OUTPUT
   mkhbeimage.py verify IMAGE [IMAGE...]
+  mkhbeimage.py breed IMAGE [IMAGE...]
 """
 
 import binascii
@@ -172,6 +179,36 @@ def verify(path):
     return ok
 
 
+def verify_breed(path):
+    """A Breed image must be a bare uImage with no HBE header in front of it.
+
+    Breed reads the firmware partition as a uImage followed by the root
+    filesystem, so the 256 byte header the LG bootloader needs is exactly what
+    stops a Breed unit booting the image.
+    """
+    with open(path, "rb") as f:
+        data = f.read()
+    ok = True
+
+    def chk(cond, msg):
+        nonlocal ok
+        if not cond:
+            ok = False
+            print("  FAIL %s" % msg)
+
+    chk(len(data) > 4, "too short (%d bytes)" % len(data))
+    if len(data) >= 4:
+        first = struct.unpack(">I", data[:4])[0]
+        chk(first != MAGIC,
+            "starts with the HBE magic 0x%08x: that is an LG bootloader image and "
+            "a Breed unit cannot boot it" % MAGIC)
+        chk(first == UIMAGE_MAGIC,
+            "no uImage magic at offset 0 (0x%08x)" % first)
+
+    print("%s: %s" % (path, "OK, bare uImage, no HBE header" if ok else "FAILED"))
+    return ok
+
+
 def parse_version(text):
     parts = (text.split(".") + ["0", "0", "0", "0"])[:4]
     return tuple(int(p) for p in parts)
@@ -183,6 +220,12 @@ def main(argv):
             print("usage: mkhbeimage.py verify IMAGE [IMAGE...]")
             return 2
         return 0 if all(verify(p) for p in argv[2:]) else 1
+
+    if len(argv) >= 2 and argv[1] == "breed":
+        if len(argv) < 3:
+            print("usage: mkhbeimage.py breed IMAGE [IMAGE...]")
+            return 2
+        return 0 if all(verify_breed(p) for p in argv[2:]) else 1
 
     pad_to = 0
     no_padding = False

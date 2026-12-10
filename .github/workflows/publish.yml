@@ -45,5 +45,5 @@ jobs:
           gh release create "$tag" -R "${{ github.repository }}" \
             --title "CAPL-6000 images from run $RUN_ID" \
             --notes "Images built by run $RUN_ID of build.yml, published unchanged for download." \
-            out/*.bin out/checksums.txt out/build-info.txt
+            out/*.bin out/checksums.txt out/build-info.txt out/artifacts.txt
           gh release view "$tag" -R "${{ github.repository }}" --json assets --jq '.assets[] | "\(.name)  \(.size) bytes"'

@@ -89,6 +89,7 @@ jobs:
             out/*.bin
             out/checksums.txt
             out/build-info.txt
+            out/artifacts.txt
           if-no-files-found: error
           retention-days: 30
 

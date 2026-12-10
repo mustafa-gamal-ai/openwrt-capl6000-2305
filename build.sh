@@ -258,6 +258,13 @@ say "HBE header check (vendor web UI pair only: the Breed pair has no header by 
 python3 "$REPO_DIR/mkhbeimage.py" verify "$INITRAMFS" "$SYSUPGRADE" ||
 	fail "HBE header verification failed for one of the images"
 
+say "Breed check (the Breed pair must be a bare uImage, with no HBE header)"
+# The two pairs are only useful if each carries what its own bootloader reads.
+# The header check above proves the LG pair has one; this proves the Breed pair
+# does not, which is the property that decides whether a Breed unit boots it.
+python3 "$REPO_DIR/mkhbeimage.py" breed "$BREED_INITRAMFS" "$BREED_SYSUPGRADE" ||
+	fail "a Breed image carries the HBE header, or is not a uImage: a Breed unit cannot boot it"
+
 say "firmware partition budget ($IMAGE_LIMIT_KIB KiB)"
 limit_bytes=$((IMAGE_LIMIT_KIB * 1024))
 over=""
@@ -273,12 +280,66 @@ for f in "$INITRAMFS" "$SYSUPGRADE" "$BREED_INITRAMFS" "$BREED_SYSUPGRADE"; do
 done
 [ -z "$over" ] || fail "image exceeds the $IMAGE_LIMIT_KIB KiB firmware partition:$over"
 
-cp "$INITRAMFS" "$SYSUPGRADE" "$BREED_INITRAMFS" "$BREED_SYSUPGRADE" "$OUT/"
+say "name the artifacts by boot path"
+# Two boot paths reach this board and they need different bytes. The stock LG
+# bootloader and the vendor web UI read the 256 byte HBE header; Breed reads the
+# firmware partition as a uImage followed by the squashfs and will not boot an
+# image that starts with that header. Both pairs used to be published under the
+# names the build tree uses, where the only difference is a "-breed" inside the
+# device name, and a unit was flashed with the LG image from the Breed menu: the
+# header made it unbootable and Breed fell back to its own menu.
+#
+# The images are copied out under names that say which boot path they are for,
+# and artifacts.txt says it in words as well. The bytes are exactly what the
+# build produced: nothing about what a normal sysupgrade installs changes, and
+# the LG pair is still the image the vendor web UI takes.
+OUT_LG_INITRAMFS=capl-6000-lg-bootloader-initramfs.bin
+OUT_LG_SYSUPGRADE=capl-6000-lg-bootloader-sysupgrade.bin
+OUT_BREED_INITRAMFS=capl-6000-breed-bootloader-initramfs.bin
+OUT_BREED_SYSUPGRADE=capl-6000-breed-bootloader-sysupgrade.bin
+
+cp "$INITRAMFS" "$OUT/$OUT_LG_INITRAMFS"
+cp "$SYSUPGRADE" "$OUT/$OUT_LG_SYSUPGRADE"
+cp "$BREED_INITRAMFS" "$OUT/$OUT_BREED_INITRAMFS"
+cp "$BREED_SYSUPGRADE" "$OUT/$OUT_BREED_SYSUPGRADE"
+
+cat >"$OUT/artifacts.txt" <<ARTIFACTS
+CAPL-6000 images, built $(date -u +%Y-%m-%dT%H:%M:%SZ)
+
+Flash the artifact that matches the bootloader on the unit. The two pairs are
+not interchangeable.
+
+  $OUT_LG_SYSUPGRADE
+      Stock LG bootloader, and the vendor web UI. Starts with the 256 byte HBE
+      header that bootloader expects.
+  $OUT_LG_INITRAMFS
+      Same boot path, RAM only, nothing is written to flash.
+  $OUT_BREED_SYSUPGRADE
+      Breed. A bare uImage followed by the squashfs, no HBE header, which is
+      what a Breed unit can boot.
+  $OUT_BREED_INITRAMFS
+      Same boot path, RAM only.
+
+The first four bytes say which is which, without flashing anything:
+  LG pair     13 97 21 74    (HBE magic 0x13972174)
+  Breed pair  27 05 19 56    (uImage magic 0x27051956)
+
+Names inside the OpenWrt build tree, for anyone reproducing the build:
+  $INITRAMFS -> $OUT_LG_INITRAMFS
+  $SYSUPGRADE -> $OUT_LG_SYSUPGRADE
+  $BREED_INITRAMFS -> $OUT_BREED_INITRAMFS
+  $BREED_SYSUPGRADE -> $OUT_BREED_SYSUPGRADE
+
+sha256 of every artifact is in checksums.txt.
+ARTIFACTS
+
 (
 	cd "$OUT"
-	sha256sum "$INITRAMFS" "$SYSUPGRADE" "$BREED_INITRAMFS" "$BREED_SYSUPGRADE" >checksums.txt
+	sha256sum "$OUT_LG_INITRAMFS" "$OUT_LG_SYSUPGRADE" \
+		"$OUT_BREED_INITRAMFS" "$OUT_BREED_SYSUPGRADE" >checksums.txt
 	cat checksums.txt
 )
+cat "$OUT/artifacts.txt"
 
 {
 	echo "built: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
