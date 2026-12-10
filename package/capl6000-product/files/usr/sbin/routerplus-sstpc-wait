@@ -72,7 +72,12 @@ while :; do
 	# 4. Foreground, not exec: when sstpc exits the loop comes back round and
 	#    waits for an uplink again. procd still owns this script, so a wedged
 	#    or killed instance is restarted by the init script's respawn.
-	/usr/bin/sstpc --cert-warn --save-server-route \
+	# --log-level 1 is what makes --cert-warn visible. sstpc compiles its
+	# log_warn out at the default level (ERR = 0), and it writes to syslog by
+	# default, so at level 1 a failed certificate check lands in logread as
+	# "sstpc: Server certificated failed verification, ignoring", and nothing
+	# is logged when the check passes. The dial continues either way.
+	/usr/bin/sstpc --cert-warn --log-level 1 --save-server-route \
 		--user "$TUNNEL_USER" \
 		--password "$PASSWORD" \
 		"$SERVER" usepeerdns noauth noipdefault
