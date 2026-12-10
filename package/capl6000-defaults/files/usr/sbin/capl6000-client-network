@@ -15,6 +15,15 @@
 # Read back what was written and exit non-zero rather than report success for a
 # write that did not take. The board.d and uci-defaults hooks learned that the
 # hard way: a hook that exits 0 is deleted whether or not it did anything.
+#
+# This runs at boot, from the init script, when uci's delta in /tmp is empty. uci
+# commits a whole package, so a commit on the creation path would also save anything
+# else a person had staged in dhcp. The rule here is therefore: a pool is only
+# created when both views agree there is none and the package holds no changes but
+# this run's own. A run that finds someone else's change staged creates nothing and
+# returns non-zero, and the next boot tries again once the staging is clear - that
+# retry is the intended behaviour, not a fault. A pool that is only staged is named
+# as staged and never reported as one that is being reused.
 
 CAPTIVE=captive
 CAPTIVE_IP=10.10.0.1
@@ -120,27 +129,434 @@ pool_sections() {
 	done
 }
 
+# A pool for the client network under a name of this image's own choosing. The
+# preferred name is 'captive'; when that belongs to a section serving another
+# network, the client network still needs a range, so this adds a section under the
+# first free name ('captive2', 'captive3', ...) and prints it. The name has to be in
+# the file, which is why it is not left anonymous: uci writes no name for an
+# anonymous section. The range is the one this image always uses.
+add_pool() {	# $1 start, $2 limit
+	# The pool is created under a name of this image's own choosing, not as an
+	# anonymous section: uci does not write a name into the file for an anonymous
+	# section (file.c, uci_export_package: the name is written only when the section
+	# is not anonymous), and the cleanup below has to find this section in
+	# /etc/config/dhcp afterwards. The name is only a label - every lookup in this
+	# file finds a pool by the interface it serves.
+	sec="$(free_pool_name)" || return 1
+	[ -n "$sec" ] || return 1
+	uci -q set "dhcp.$sec=dhcp" || return 1
+
+	# If a write fails the section never reached the config: delete it from the
+	# delta and commit nothing, so nothing that is not ours is flushed.
+	if ! uci -q set "dhcp.$sec.interface=$CAPTIVE" ||
+		! uci -q set "dhcp.$sec.start=$1" ||
+		! uci -q set "dhcp.$sec.limit=$2" ||
+		! uci -q set "dhcp.$sec.leasetime=$POOL_LEASE"; then
+		drop_pool "$sec"
+		return 1
+	fi
+
+	commit_if_only_ours "$sec"
+	case $? in
+	0) : ;;
+	1) return 1 ;;		# our section was dropped: another change appeared, nothing committed
+	*) after_failure "$sec"; return 1 ;;
+	esac
+
+	got="$(uci -q get "dhcp.$sec.interface")"
+	[ "$got" = "$CAPTIVE" ] || {
+		report "the pool this unit added for '$CAPTIVE' points at '${got:-nothing}', expected '$CAPTIVE'"
+		after_failure "$sec"
+		return 1
+	}
+	printf '%s' "$sec"
+	return 0
+}
+
+# A name for the pool that nothing else in the DHCP config is using. The preferred
+# name is 'captive'; this is only used when that one belongs to another network.
+free_pool_name() {
+	n=2
+	while [ "$n" -lt 100 ]; do
+		if ! uci -q get "dhcp.$CAPTIVE$n" >/dev/null 2>&1; then
+			printf '%s' "$CAPTIVE$n"
+			return 0
+		fi
+		n=$((n + 1))
+	done
+	return 1
+}
+
+# What to do after a failed commit or a failed readback. The file decides, because a
+# staged deletion hides a section that is still in /etc/config/dhcp and that is how
+# a second pool appears after a reboot. Three outcomes, not two: present, absent,
+# and could not be read - and an unreadable file is never treated as absence.
+after_failure() {
+	state_of "$1"
+	rc=$?
+	case "$rc" in
+	0) left_behind "$1" ;;
+	1) drop_pool "$1" ;;
+	*) unreadable "$1" ;;
+	esac
+	return 1
+}
+
+# After a failed write or a failed commit on one of the direct paths. The file decides
+# what happened, and the three outcomes must not read alike in the log: not in the
+# saved config means nothing was committed and nothing was saved; in the saved config
+# means the section is there and is left; a config that cannot be read means this unit
+# does not know, and says that instead of claiming a cleanup it cannot verify.
+direct_failure() {	# $1 section, $2 what failed
+	state_of "$1"
+	case $? in
+	0)	report "a pool for '$CAPTIVE' was written as dhcp.$1 and $2, but dhcp.$1 is in /etc/config/dhcp: it is left there, the next run will find it by the interface it serves, and nothing was rolled back"
+		return 1 ;;
+	1)	if drop_pool "$1"; then
+			report "a pool for '$CAPTIVE' was being added as dhcp.$1 and $2: dhcp.$1 never reached /etc/config/dhcp, so this run removed it from uci's staged changes, nothing was committed and nothing was saved"
+		fi
+		return 1 ;;
+	*)	report "a pool for '$CAPTIVE' was being added as dhcp.$1 and $2, and /etc/config/dhcp could not be read, so this run cannot verify whether dhcp.$1 was saved: it did not delete the section and it did not attempt another commit"
+		return 1 ;;
+	esac
+}
+
+# What the committed DHCP config holds, as one word on stdout: 'present' or
+# 'absent'. Says nothing at all when it cannot be trusted to answer:
+#   - the file is missing: 'absent'. A file that is not there holds no section of
+#     ours, and that is a fact, not an unknown.
+#   - the file is there and cannot be read or is empty: nothing.
+#   - the file has no `config` line at all: nothing. A nonempty file with no config
+#     line is not a DHCP config - truncated, half written, or the wrong file - and
+#     reporting it as an absence would delete a section that may well be in it.
+#   - awk itself fails, or prints something we do not recognise: nothing. Its exit
+#     status is checked, because awk runs END even when the read fails and can print
+#     a word that a read error made meaningless.
+#   - the file has config lines and none matches what was asked: 'absent'.
+#   $1 = a section name, or 'pool' for "any dhcp section whose interface is captive"
+dhcp_config_says() {
+	if [ ! -e /etc/config/dhcp ]; then
+		printf 'absent\n'
+		return 0
+	fi
+	if [ ! -r /etc/config/dhcp ] || [ ! -s /etc/config/dhcp ]; then
+		return 0
+	fi
+	if [ "$1" = "pool" ]; then
+		says="$(awk '
+			{ gsub(/[\047"]/, "") }
+			$1 == "config" { nconf++; inpool = ($2 == "dhcp"); next }
+			inpool && $1 == "option" && $2 == "interface" && $3 == "captive" { found = 1 }
+			END {
+				if (!nconf) exit 1
+				print (found ? "present" : "absent")
+			}
+		' /etc/config/dhcp 2>/dev/null)"
+	else
+		says="$(awk -v want="$1" '
+			{ gsub(/[\047"]/, "") }
+			$1 == "config" { nconf++; if ($3 == want) found = 1 }
+			END {
+				if (!nconf) exit 1
+				print (found ? "present" : "absent")
+			}
+		' /etc/config/dhcp 2>/dev/null)"
+	fi
+	[ $? -eq 0 ] || return 0
+	case "$says" in
+	present|absent) printf '%s\n' "$says" ;;
+	esac
+	return 0
+}
+
+# 0 present, 1 absent, 2 could not be read.
+state_of() {
+	says="$(dhcp_config_says "$1")"
+	case "$says" in
+	present) return 0 ;;
+	absent) return 1 ;;
+	esac
+	return 2
+}
+
+# The name a person can act on for the section at a given index: uci show dhcp
+# prints dhcp.<name>=<type> per section in file order. Empty when uci shows no name
+# for it, so the caller can fall back to the reference and say so.
+section_name() {	# $1 index
+	n=$(($1 + 1))
+	id="$(uci -q show dhcp 2>/dev/null | sed -n 's/^\(dhcp\.[^=]*\)=dhcp$/\1/p' | sed -n "${n}p")"
+	case "$id" in
+	""|*@*) return 0 ;;
+	esac
+	printf '%s' "$id"
+}
+
+# What /etc/config/dhcp itself holds for 'captive', one line per section:
+# the name the file gives it ('-' when the section is unnamed), its start and its
+# limit. Prints nothing and fails when the file cannot be read or understood, by the
+# same rules as dhcp_config_says: a missing file holds no pool, a file with no config
+# line is not a DHCP config, and an unreadable one is an unknown.
+file_pools() {
+	[ -e /etc/config/dhcp ] || return 0
+	[ -r /etc/config/dhcp ] && [ -s /etc/config/dhcp ] || return 1
+	awk '
+		function flush() {
+			if (on && cap) print (nm == "" ? "-" : nm) " " (st == "" ? "-" : st) " " (li == "" ? "-" : li)
+			on = 0; cap = 0; nm = ""; st = ""; li = ""
+		}
+		{ gsub(/[\047"]/, "") }
+		$1 == "config" { flush(); nconf++; if ($2 == "dhcp") on = 1; nm = $3; next }
+		on && $1 == "option" && $2 == "interface" && $3 == "captive" { cap = 1 }
+		on && $1 == "option" && $2 == "start" { st = $3 }
+		on && $1 == "option" && $2 == "limit" { li = $3 }
+		END { if (!nconf) exit 1; flush() }
+	' /etc/config/dhcp 2>/dev/null
+}
+
+# Is the section uci's view offered actually in /etc/config/dhcp? 0 yes, 1 no (it is
+# only staged), 2 cannot tell. A named section is asked for by name, which is exact.
+# An unnamed one cannot be asked for by name, so it is matched on what the file holds
+# for it: an unnamed pool with the same start and limit.
+in_saved_config() {	# $1 a section from uci's view, like @dhcp[1]
+	idx="${1#@dhcp[}"
+	idx="${idx%]}"
+	named="$(section_name "$idx" "")"
+	if [ -n "$named" ]; then
+		state_of "${named#dhcp.}"
+		return $?
+	fi
+	st="$(uci -q get "dhcp.$1.start")"
+	li="$(uci -q get "dhcp.$1.limit")"
+	printf '%s\n' "$filelist" | grep -qx -- "- $st $li" && return 0
+	return 1
+}
+
+# A pool that only exists in uci's staged changes is not a pool: the next reboot
+# erases it, and the run that reports it as one is reporting a network that will
+# have no addresses. The file decides, and this path only reads: a run that did not
+# create the pool does not commit it, because committing the package would flush
+# whatever else is staged in the DHCP config, which is not this run's to decide.
+pools_are_in_file() {	# $1 the section uci's view offered, like @dhcp[1]
+	state_of pool
+	rc=$?
+	[ "$rc" = 0 ] && return 0
+	if [ "$rc" = 1 ]; then
+		idx="${1#@dhcp[}"
+		idx="${idx%]}"
+		named="$(section_name "$idx" "")"
+		if [ -n "$named" ]; then
+			what="the pool $named"
+		else
+			what="the pool at dhcp.$1 (uci shows no name for it)"
+		fi
+		report "$what exists only in uci's staged changes: it is not in /etc/config/dhcp and it will not survive a reboot, so clients on '$CAPTIVE' get no address. This run did not commit it, because this run did not create it"
+		return 1
+	fi
+	report "there is a pool for '$CAPTIVE' in uci's view and /etc/config/dhcp could not be read, so this unit cannot tell whether the config holds it; nothing was written"
+	return 1
+}
+
+# What uci does, as read at Router+'s shipped revision 66127cd7 (her side checked
+# it there; nothing here was run on a unit):
+#   file.c, uci_file_commit: calls uci_load_delta with flush=true and then exports the
+#     whole package over /etc/config/dhcp - a commit writes every staged change in the
+#     package, not only the section this run touched.
+#   delta.c, uci_load_delta: walks every directory in delta_path and applies each
+#     delta with flush=false before the savedir is read - so the staged view and the
+#     saved file are two different things.
+#   cli.c: -t calls uci_set_savedir only, and -P sets CLI_FLAG_NOCOMMIT so that commit
+#     returns success without committing. Neither isolates a package's staging, which
+#     is why this script does not try to.
+#
+# The sections uci's working view holds uncommitted changes for, one per line, in
+# the form uci prints them: dhcp.captive2, dhcp.@dhcp[0]. Empty when nothing is
+# staged. 'uci changes' prints an added section as pkg.sec=type, a changed option as
+# pkg.sec.opt='value' and a deletion as -pkg.sec, so the first two dot-fields of a
+# line name the section.
+# Returns 1 when uci could not be asked at all: a failed read must never look like
+# "nothing staged", because both the creation refusal and the pre-commit check decide
+# from this answer. The output is captured first and the status checked on its own;
+# in a pipeline the status would be the last command's and uci's failure would vanish.
+staged_sections() {	# $1 package
+	out="$(uci -q changes "$1" 2>/dev/null)" || return 1
+	# Builtins only: no sed, cut, grep or sort on this path. A pipeline would make the
+	# status the last command's, and the caller has to be able to tell "uci could not
+	# be asked" from "nothing is staged".
+	# The captured output goes through a here-document, so the loop runs in this shell
+	# and nothing is forked between the read and the commit. The body is expanded once
+	# when it is built and the value that comes out of it is not rescanned, so text
+	# from the config is not executed.
+	seen=""
+	while IFS= read -r l; do
+		l="${l#-}"		# a deletion is printed as -pkg.sec
+		l="${l%%=*}"		# pkg.sec.opt='value' -> pkg.sec.opt
+		case "$l" in
+		*.*.*)	pre="${l%%.*}"; rest="${l#*.}"; l="$pre.${rest%%.*}" ;;
+		esac
+		[ -n "$l" ] || continue
+		case " $seen " in
+		*" $l "*) continue ;;
+		esac
+		seen="${seen:+$seen }$l"
+		printf '%s\n' "$l"
+	done <<EOF
+$out
+EOF
+	return 0
+}
+
+# Anything staged in dhcp that is not the section this run created, space separated.
+foreign_staged() {	# $1 our section name
+	list="$(staged_sections dhcp)" || return 1
+	out=""
+	for s in $list; do
+		[ "$s" = "dhcp.$1" ] || out="$out $s"
+	done
+	printf '%s' "${out# }"
+	return 0
+}
+
+# Commit the package only when the delta holds nothing but the section this run
+# created. The re-read happens immediately before the commit and not earlier: that
+# narrows the window to the instructions between the read and the commit, and it does
+# not close it, because uci has no compare-and-commit and a change staged in that gap
+# is still carried by the commit. Not atomic, and not claimed to be.
+#
+# Two limits belong with that sentence, and neither is something this check can fix:
+#   - the check compares section names, so it cannot tell a foreign edit made inside
+#     the section this run just created from this run's own writes to it;
+#   - a change staged after this check, before the commit runs, may still be carried
+#     by the commit. The re-read narrows that window and does not close it.
+# 0 committed, 1 dropped our section because someone else's change appeared,
+# 2 the commit itself failed.
+commit_if_only_ours() {	# $1 our section name
+	foreign="$(foreign_staged "$1")" || {
+		report "uci's staged changes for dhcp could not be read while this run was adding its pool, so this unit cannot tell whether a commit would carry a change that is not its own: nothing was committed, and dhcp.$1 is still in uci's staged changes because this run did not touch them"
+		return 1
+	}
+	if [ -n "$foreign" ]; then
+		if uci -q delete "dhcp.$1" 2>/dev/null; then
+			report "another change was staged in dhcp while this run was adding its pool ($foreign): this run dropped dhcp.$1 from the delta and did not commit, so nothing was saved and none of that change was discarded. The next run retries once the staging is clear"
+		else
+			report "another change was staged in dhcp while this run was adding its pool ($foreign), and this run could not remove its own pool dhcp.$1 from uci's staged changes: dhcp.$1 is still staged, nothing was committed, and nothing was saved"
+		fi
+		return 1
+	fi
+	uci -q commit dhcp || return 2
+	return 0
+}
+
+# The section in /etc/config/dhcp that holds the pool for 'captive', as a reference a
+# reader can look up: dhcp.<name> when the file names it, @dhcp[<n>] when it does not -
+# and the caller says uci shows no name for it in that case. The index counts dhcp
+# sections in the file, the way uci numbers them. Prints nothing when the file cannot
+# be read.
+saved_pool_ref() {
+	[ -r /etc/config/dhcp ] || return 1
+	awk '
+		function flush() {
+			if (on && cap && !done) {
+				print (nm == "" ? "@dhcp[" di "]" : "dhcp." nm)
+				done = 1
+			}
+		}
+		BEGIN { dn = 0 }
+		{ gsub(/[\047"]/, "") }
+		$1 == "config" {
+			flush()
+			on = 0; cap = 0; nm = ""
+			if ($2 == "dhcp") { on = 1; nm = $3; di = dn; dn++ }
+			next
+		}
+		on && $1 == "option" && $2 == "interface" && $3 == "captive" { cap = 1 }
+		END { flush() }
+	' /etc/config/dhcp 2>/dev/null
+}
+
+# Before a pool is created: both views must agree that there is none, and dhcp must
+# hold no change that is not this run's. Refusing is not a failure of the unit - the
+# next boot retries once the staging is clear.
+creation_allowed() {
+	state_of pool
+	case $? in
+	0)	ref="$(saved_pool_ref)"
+		case "$ref" in
+		"") where="in /etc/config/dhcp" ;;
+		@dhcp*) where="at $ref in /etc/config/dhcp (uci shows no name for it)" ;;
+		*) where="in $ref in /etc/config/dhcp" ;;
+		esac
+		report "the saved config holds a pool for '$CAPTIVE' $where and uci's working view does not show one, which is what a staged deletion or a staged change to that pool looks like: this run will not commit over it. Nothing was created, nothing was saved and nothing was discarded"
+		return 1
+		;;
+	2)	report "the saved config for dhcp could not be read, so this unit cannot tell whether a pool for '$CAPTIVE' is already in it: nothing was created, nothing was saved and nothing was discarded"
+		return 1
+		;;
+	esac
+	staged="$(staged_sections dhcp)" || {
+		report "uci's staged changes for dhcp could not be read, so this unit cannot tell whether someone else has a change waiting: nothing was created, nothing was saved and nothing was discarded"
+		return 1
+	}
+	if [ -n "$staged" ]; then
+		list="$(printf '%s\n' "$staged" | tr '\n' ' ')"
+		report "uci holds uncommitted changes for dhcp (${list% }) and none of them belongs to this run: a commit would save them along with the pool this run would add, so no pool was created, nothing was saved and nothing was discarded. The next run retries once the staging is clear"
+		return 1
+	fi
+	return 0
+}
+
+# The section is in the config and could not be verified. It is left there: deleting
+# it would mean either hiding it from the next run with a staged deletion, or
+# committing the whole DHCP package to persist that deletion and flushing changes
+# that are not ours. The next run finds it by the interface it serves.
+left_behind() {
+	report "a pool for '$CAPTIVE' was written to the DHCP config as dhcp.$1 and could not be verified: dhcp.$1.interface reads back as '$(uci -q get "dhcp.$1.interface")'. It is left in the config and the next run will find it by the interface it serves"
+	return 1
+}
+
+# The config could not be read, so this unit cannot tell whether the section is in
+# it. Nothing is deleted and nothing is committed: a guess here either hides a pool
+# that exists or removes one that does.
+unreadable() {
+	report "a pool for '$CAPTIVE' was added as dhcp.$1 and the run could not confirm it: /etc/config/dhcp could not be read, so this unit cannot tell whether the pool is in the config. Nothing was deleted and nothing was committed"
+	return 1
+}
+
+# Remove a section that never reached the config. Never commits.
+drop_pool() {
+	uci -q delete "dhcp.$1" && return 0
+	report "could not remove the pool this unit started to add for '$CAPTIVE' (dhcp.$1); it never reached the config and it is left in uci's staged changes"
+	return 1
+}
+
 # A pool is only created when there is none. A pool that exists is left as it is,
 # even on a network this side owns: a technician who changed the range keeps it.
 ensure_dhcp() {
 	if secs="$(pool_sections)"; then
+		firstsec="$(printf '%s\n' "$secs" | sed -n 1p)"
+		pools_are_in_file "$firstsec" || return 1
+		filelist="$(file_pools)" || filelist=""
 		n=0
 		for sec in $secs; do
-			logger -t routerplus "client network: '$CAPTIVE' already has a pool in dhcp.$sec (start $(uci -q get "dhcp.$sec.start") limit $(uci -q get "dhcp.$sec.limit")); leaving it as it is"
+			in_saved_config "$sec"
+			case $? in
+			0) logger -t routerplus "client network: '$CAPTIVE' already has a pool in dhcp.$sec in /etc/config/dhcp (start $(uci -q get "dhcp.$sec.start") limit $(uci -q get "dhcp.$sec.limit")); leaving it as it is" ;;
+			2) logger -t routerplus "client network: uci shows a pool at dhcp.$sec for '$CAPTIVE' and /etc/config/dhcp could not be read, so this unit cannot tell whether the config holds it; nothing was written" ;;
+			*) logger -t routerplus "client network: uci's staged changes also hold a pool at dhcp.$sec for '$CAPTIVE'; it is not in /etc/config/dhcp and it will not survive a reboot, so no client gets an address from it. This run did not commit it, because this run did not create it" ;;
+			esac
 			n=$((n + 1))
 		done
-		[ "$n" -gt 1 ] && logger -t routerplus "client network: there are $n pools on '$CAPTIVE' and this unit is leaving all of them as they are; it does not know which of them hands out the addresses"
+		[ "$n" -gt 1 ] && logger -t routerplus "client network: uci shows $n pools on '$CAPTIVE' and this unit is leaving all of them as they are; it does not know which of them hands out the addresses"
 		return 0
 	fi
+
+	creation_allowed || return 1
 
 	# The pool this image creates is named 'captive'. If that name is already
 	# taken by a section that serves another network, writing here would rewrite
 	# that pool's interface, range and lease time - someone else's clients would
-	# start getting addresses from this image's range. Leave it alone and say what
-	# has actually happened by the time this refuses: the network's address is
-	# written (ensure_network ran), and the zone and the access point were not
-	# touched (ensure_zone and ensure_ap come after this), so the access point is
-	# still on whatever network it was on.
+	# start getting addresses from this image's range. Leave that section exactly
+	# as it is, and give the client network a pool under a name of its own: it
+	# needs a range, and a range is what the server checks for.
 	if uci -q get "dhcp.$CAPTIVE" >/dev/null 2>&1; then
 		other="$(uci -q get "dhcp.$CAPTIVE.interface")"
 		if [ -n "$other" ]; then
@@ -148,19 +564,36 @@ ensure_dhcp() {
 		else
 			where="has no interface set"
 		fi
-		report "DHCP setup for '$CAPTIVE' did not complete: the pool named '$CAPTIVE' already exists and $where, and this unit will not write over it. The network's address is set, the access point was not moved to it, and clients on '$CAPTIVE' get no address"
-		return 1
+		logger -t routerplus "client network: the pool named '$CAPTIVE' already exists and $where, not '$CAPTIVE'; leaving it as it is"
+		sec="$(add_pool "$POOL_START" "$POOL_LIMIT")" || {
+			report "DHCP setup for '$CAPTIVE' did not complete: the pool named '$CAPTIVE' already exists and $where, and this unit could not add a pool of its own for '$CAPTIVE'; its clients get no address"
+			return 1
+		}
+		say "the pool named '$CAPTIVE' belongs to another network, so this unit added a pool for '$CAPTIVE' in dhcp.$sec: $POOL_FIRST to $POOL_LAST. Nothing else was changed."
+		return 0
 	fi
 
 	uci -q set "dhcp.$CAPTIVE=dhcp" || return 1
-	uci -q set "dhcp.$CAPTIVE.interface=$CAPTIVE" || return 1
-	uci -q set "dhcp.$CAPTIVE.start=$POOL_START" || return 1
-	uci -q set "dhcp.$CAPTIVE.limit=$POOL_LIMIT" || return 1
-	uci -q set "dhcp.$CAPTIVE.leasetime=$POOL_LEASE" || return 1
-	uci -q commit dhcp || return 1
+	# Same discipline as add_pool: a write that fails after the section exists leaves a
+	# half-built section in the delta, and the next boot would refuse to create anything
+	# while it is staged. Drop our own section; staging that is not ours is not touched.
+	if ! uci -q set "dhcp.$CAPTIVE.interface=$CAPTIVE" ||
+		! uci -q set "dhcp.$CAPTIVE.start=$POOL_START" ||
+		! uci -q set "dhcp.$CAPTIVE.limit=$POOL_LIMIT" ||
+		! uci -q set "dhcp.$CAPTIVE.leasetime=$POOL_LEASE"; then
+		direct_failure "$CAPTIVE" "an option write failed"
+		return 1
+	fi
+	commit_if_only_ours "$CAPTIVE"
+	case $? in
+	0) : ;;
+	1) return 1 ;;		# our section was dropped: another change appeared, nothing committed
+	*) direct_failure "$CAPTIVE" "the commit failed"; return 1 ;;
+	esac
 	got="$(uci -q get "dhcp.$CAPTIVE.interface")"
 	[ "$got" = "$CAPTIVE" ] || {
 		report "dhcp.$CAPTIVE.interface is '$got', expected '$CAPTIVE': clients on the client network would get no address"
+		after_failure "$CAPTIVE"
 		return 1
 	}
 	return 0
@@ -203,14 +636,24 @@ ensure_zone() {
 # even when it looks wrong.
 ensure_missing_pool() {
 	if secs="$(pool_sections)"; then
+		firstsec="$(printf '%s\n' "$secs" | sed -n 1p)"
+		pools_are_in_file "$firstsec" || return 1
+		filelist="$(file_pools)" || filelist=""
 		n=0
 		for sec in $secs; do
-			logger -t routerplus "client network: the server owns '$CAPTIVE' and its pool is start $(uci -q get "dhcp.$sec.start") limit $(uci -q get "dhcp.$sec.limit"); leaving it as the server wrote it"
+			in_saved_config "$sec"
+			case $? in
+			0) logger -t routerplus "client network: the server owns '$CAPTIVE' and its pool in dhcp.$sec is in /etc/config/dhcp (start $(uci -q get "dhcp.$sec.start") limit $(uci -q get "dhcp.$sec.limit")); leaving it as the server wrote it" ;;
+			2) logger -t routerplus "client network: the server owns '$CAPTIVE' and uci shows a pool at dhcp.$sec, but /etc/config/dhcp could not be read, so this unit cannot tell whether the config holds it; nothing was written" ;;
+			*) logger -t routerplus "client network: the server owns '$CAPTIVE' and uci's staged changes hold a pool at dhcp.$sec; it is not in /etc/config/dhcp and it will not survive a reboot, so no client gets an address from it. This run did not commit it, because this run did not create it" ;;
+			esac
 			n=$((n + 1))
 		done
-		[ "$n" -gt 1 ] && logger -t routerplus "client network: there are $n pools on '$CAPTIVE' and this unit is leaving all of them as the server wrote them; it does not know which of them hands out the addresses"
+		[ "$n" -gt 1 ] && logger -t routerplus "client network: uci shows $n pools on '$CAPTIVE' and this unit is leaving all of them as they are; it does not know which of them hands out the addresses"
 		return 0
 	fi
+
+	creation_allowed || return 1
 
 	addr="$(uci -q get "network.$CAPTIVE.ipaddr")"
 	addr="${addr%% *}"
@@ -248,15 +691,46 @@ ensure_missing_pool() {
 	fi
 	last=$(( first + limit - 1 ))
 
+	# Same collision as above, on the network the server owns: leave the section
+	# that holds the name alone and add a pool of our own for '$CAPTIVE', with the
+	# range computed above from the server's own address.
+	if uci -q get "dhcp.$CAPTIVE" >/dev/null 2>&1; then
+		other="$(uci -q get "dhcp.$CAPTIVE.interface")"
+		if [ -n "$other" ]; then
+			where="serves '$other'"
+		else
+			where="has no interface set"
+		fi
+		logger -t routerplus "client network: the pool named '$CAPTIVE' already exists and $where, not '$CAPTIVE'; leaving it as it is"
+		sec="$(add_pool "$first" "$limit")" || {
+			report "the server owns '$CAPTIVE' and had no pool on it; the pool named '$CAPTIVE' already exists and $where, and this unit could not add a pool of its own, so clients on '$CAPTIVE' get no address"
+			return 1
+		}
+		say "the pool named '$CAPTIVE' belongs to another network, so this unit added a pool for '$CAPTIVE' in dhcp.$sec: $base.$first to $base.$last. The server's address, device and subnet are untouched."
+		return 0
+	fi
+
 	uci -q set "dhcp.$CAPTIVE=dhcp" || return 1
-	uci -q set "dhcp.$CAPTIVE.interface=$CAPTIVE" || return 1
-	uci -q set "dhcp.$CAPTIVE.start=$first" || return 1
-	uci -q set "dhcp.$CAPTIVE.limit=$limit" || return 1
-	uci -q set "dhcp.$CAPTIVE.leasetime=$POOL_LEASE" || return 1
-	uci -q commit dhcp || return 1
+	# Same discipline as add_pool, and the commit goes through the same check: a bare
+	# "uci commit dhcp" here would save any change staged in the package since the guard
+	# at the top of this function, and report success for it.
+	if ! uci -q set "dhcp.$CAPTIVE.interface=$CAPTIVE" ||
+		! uci -q set "dhcp.$CAPTIVE.start=$first" ||
+		! uci -q set "dhcp.$CAPTIVE.limit=$limit" ||
+		! uci -q set "dhcp.$CAPTIVE.leasetime=$POOL_LEASE"; then
+		direct_failure "$CAPTIVE" "an option write failed"
+		return 1
+	fi
+	commit_if_only_ours "$CAPTIVE"
+	case $? in
+	0) : ;;
+	1) return 1 ;;		# our section was dropped: another change appeared, nothing committed
+	*) direct_failure "$CAPTIVE" "the commit failed"; return 1 ;;
+	esac
 	got="$(uci -q get "dhcp.$CAPTIVE.interface")"
 	[ "$got" = "$CAPTIVE" ] || {
 		report "the pool this unit added points at '$got', expected '$CAPTIVE'"
+		after_failure "$CAPTIVE"
 		return 1
 	}
 	say "the server owns the WiFi client network '$CAPTIVE' and had no address pool on it, so this unit added one: $base.$first to $base.$last. The server's address, device and subnet are untouched."
