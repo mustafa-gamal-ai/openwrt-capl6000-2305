@@ -35,20 +35,35 @@ board_config_flush
 # It runs in its own subshell so it cannot disturb the JSON state board_detect
 # shares with the scripts it sources, and a non-zero exit here stays inside
 # that subshell; nothing above it is aborted.
-have="$(
-	json_init
-	json_load "$(cat "${CFG:-/etc/board.json}" 2>/dev/null)" || exit 1
-	json_select network >/dev/null 2>&1 || exit 1
-	json_select lan >/dev/null 2>&1 || exit 1
-	json_get_var ip ipaddr || exit 1
-	printf '%s' "$ip"
-)"
+cfg="${CFG:-/etc/board.json}"
+have=""
+if [ -s "$cfg" ]; then
+	have="$(
+		json_init
+		json_load "$(cat "$cfg" 2>/dev/null)" || exit 1
+		json_select network >/dev/null 2>&1 || exit 1
+		json_select lan >/dev/null 2>&1 || exit 1
+		json_get_var ip ipaddr || exit 1
+		printf '%s' "$ip"
+	)"
+fi
 case "$have" in
 192.168.182.1*)
 	exit 0
 	;;
 esac
 
-echo "99-capl6000-lan: generated network.lan.ipaddr is '$have', expected 192.168.182.1" > /dev/kmsg 2>/dev/null
-logger -t routerplus "board defaults: generated network.lan.ipaddr is '$have', expected 192.168.182.1"
+# Say which of the two failures this is. A config with nothing in it to read used
+# to look exactly like a config with the wrong address in it - "is '', expected
+# 192.168.182.1" - and that is the shape that hid this defect for a release: the
+# file was not there at all, so nothing was read. -s is false for a file that is
+# missing and for one that is empty, and both are that same case.
+if [ -s "$cfg" ]; then
+	what="generated network.lan.ipaddr is '$have', expected 192.168.182.1"
+else
+	what="$cfg was not written or was written empty, so network.lan.ipaddr is missing"
+fi
+
+echo "99-capl6000-lan: $what" > /dev/kmsg 2>/dev/null
+logger -t routerplus "board defaults: $what"
 exit 1
