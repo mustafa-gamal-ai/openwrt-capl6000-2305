@@ -87,6 +87,7 @@ jobs:
           name: capl6000-openwrt-25.12.6
           path: |
             out/*.bin
+            out/*.manifest
             out/checksums.txt
             out/build-info.txt
             out/artifacts.txt

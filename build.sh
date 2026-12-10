@@ -302,6 +302,11 @@ cp "$INITRAMFS" "$OUT/$OUT_LG_INITRAMFS"
 cp "$SYSUPGRADE" "$OUT/$OUT_LG_SYSUPGRADE"
 cp "$BREED_INITRAMFS" "$OUT/$OUT_BREED_INITRAMFS"
 cp "$BREED_SYSUPGRADE" "$OUT/$OUT_BREED_SYSUPGRADE"
+# OpenWrt writes a manifest of every installed package beside the images. It is
+# the build's own record of what is in the image, which is the difference between
+# a package the seed does not name and a package that is not there.
+cp "$IMAGE_PREFIX.manifest" "$OUT/" 2>/dev/null ||
+	echo "WARNING: $IMAGE_PREFIX.manifest is not in $BIN, this build carries no package list" >&2
 
 cat >"$OUT/artifacts.txt" <<ARTIFACTS
 CAPL-6000 images, built $(date -u +%Y-%m-%dT%H:%M:%SZ)
