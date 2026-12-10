@@ -1,0 +1,17 @@
+#!/bin/sh
+# Create the WiFi client network on first boot.
+#
+# The image ships a working default so a unit that has not been linked to the
+# server yet still gives a cafe's customers a network and an address. The work
+# itself is in /usr/sbin/capl6000-client-network, which is also what the boot-time
+# report calls, so there is one copy of the rules.
+#
+# If the server already configured the network, the script leaves it alone and
+# only records that the server owns it: Stage 2 is the owner once it has run.
+
+/usr/sbin/capl6000-client-network ensure
+rc=$?
+
+# Non-zero keeps this file for the next boot instead of deleting it: a network
+# that was not created has to be tried again, and the reason is in the log.
+exit "$rc"

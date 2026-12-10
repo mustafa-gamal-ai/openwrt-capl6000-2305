@@ -1,0 +1,262 @@
+#!/bin/sh
+# The WiFi client network: the one a cafe's customers join.
+#
+# The image creates it on first boot, so a unit that is not linked to the server
+# yet still gives people a network and an address. Once the server's Stage 2 has
+# configured the network its own way, the server owns it and this script stops
+# writing to it: the unit only says which of the two it is on, so anyone reading
+# a log knows where the configuration came from.
+#
+# Two entry points:
+#   ensure  create what is missing when this side owns the network, then report
+#   report  say who owns the client network and record it where the server can
+#           read it back: uci get capl6000.state.client_network
+#
+# Read back what was written and exit non-zero rather than report success for a
+# write that did not take. The board.d and uci-defaults hooks learned that the
+# hard way: a hook that exits 0 is deleted whether or not it did anything.
+
+CAPTIVE=captive
+CAPTIVE_IP=10.10.0.1
+CAPTIVE_PREFIX=24
+POOL_START=100
+POOL_LIMIT=150
+POOL_LEASE=12h
+SSID="Router Plus"
+
+STATE_PKG=capl6000
+STATE_SEC=state
+STATE_OPT=client_network
+
+POOL_BASE="${CAPTIVE_IP%.*}"
+POOL_FIRST="$POOL_BASE.$POOL_START"
+POOL_LAST="$POOL_BASE.$((POOL_START + POOL_LIMIT - 1))"
+
+# The line a person reads in a boot log. One sentence, no codes.
+say() {
+	logger -t routerplus "Router Plus: $*"
+	echo "capl6000-client-network: $*" > /dev/kmsg 2>/dev/null
+}
+
+# A fault: what was expected and what was found.
+report() {
+	logger -t routerplus "client network: $*"
+	echo "capl6000-client-network: $*" > /dev/kmsg 2>/dev/null
+}
+
+# 'image' when this image's own default is in place, 'server' when the network is
+# not ours to touch, 'absent' when there is no client network at all.
+owner() {
+	uci -q get "network.$CAPTIVE" >/dev/null 2>&1 || { echo absent; return 0; }
+
+	# A device or a bridge attached to the network is not something this script
+	# does, so whoever did it owns the network.
+	for opt in device ifname bridge; do
+		[ -n "$(uci -q get "network.$CAPTIVE.$opt")" ] && { echo server; return 0; }
+	done
+
+	[ "$(uci -q get "network.$CAPTIVE.proto")" = "static" ] || { echo server; return 0; }
+
+	case "$(uci -q get "network.$CAPTIVE.ipaddr")" in
+	""|"$CAPTIVE_IP"|"$CAPTIVE_IP/$CAPTIVE_PREFIX")
+		echo image
+		;;
+	*)
+		echo server
+		;;
+	esac
+}
+
+set_state() {
+	[ "$(uci -q get "$STATE_PKG.$STATE_SEC.$STATE_OPT")" = "$1" ] && return 0
+	uci -q set "$STATE_PKG.$STATE_SEC.$STATE_OPT=$1" || return 1
+	uci -q commit "$STATE_PKG" || return 1
+	[ "$(uci -q get "$STATE_PKG.$STATE_SEC.$STATE_OPT")" = "$1" ] || return 1
+	return 0
+}
+
+ensure_network() {
+	uci -q set "network.$CAPTIVE=interface" || return 1
+	uci -q set "network.$CAPTIVE.proto=static" || return 1
+	uci -q delete "network.$CAPTIVE.ipaddr" >/dev/null 2>&1 || :
+	uci -q add_list "network.$CAPTIVE.ipaddr=$CAPTIVE_IP/$CAPTIVE_PREFIX" || return 1
+	uci -q commit network || return 1
+	got="$(uci -q get "network.$CAPTIVE.ipaddr")"
+	[ "$got" = "$CAPTIVE_IP/$CAPTIVE_PREFIX" ] || {
+		report "network.$CAPTIVE.ipaddr is '$got' after the commit, expected $CAPTIVE_IP/$CAPTIVE_PREFIX"
+		return 1
+	}
+	return 0
+}
+
+# A pool is only created when there is none. A pool that exists is left as it is,
+# even on a network this side owns: a technician who changed the range keeps it.
+ensure_dhcp() {
+	if ! uci -q get "dhcp.$CAPTIVE" >/dev/null 2>&1; then
+		uci -q set "dhcp.$CAPTIVE=dhcp" || return 1
+		uci -q set "dhcp.$CAPTIVE.interface=$CAPTIVE" || return 1
+		uci -q set "dhcp.$CAPTIVE.start=$POOL_START" || return 1
+		uci -q set "dhcp.$CAPTIVE.limit=$POOL_LIMIT" || return 1
+		uci -q set "dhcp.$CAPTIVE.leasetime=$POOL_LEASE" || return 1
+		uci -q commit dhcp || return 1
+	fi
+	got="$(uci -q get "dhcp.$CAPTIVE.interface")"
+	[ "$got" = "$CAPTIVE" ] || {
+		report "dhcp.$CAPTIVE.interface is '$got', expected '$CAPTIVE': clients on the client network would get no address"
+		return 1
+	}
+	return 0
+}
+
+# The client network joins the lan zone. Without a zone, firewall4 drops the DHCP
+# requests before dnsmasq sees them, and the clients get no address at all. The
+# zone is not given its own policy: clients are treated exactly as they were when
+# the access point sat on br-lan, which is the configuration this image shipped.
+ensure_zone() {
+	n=0
+	while uci -q get "firewall.@zone[$n]" >/dev/null 2>&1; do
+		if [ "$(uci -q get "firewall.@zone[$n].name")" = "lan" ]; then
+			case " $(uci -q get "firewall.@zone[$n].network") " in
+			*" $CAPTIVE "*)
+				return 0
+				;;
+			esac
+			uci -q add_list "firewall.@zone[$n].network=$CAPTIVE" || return 1
+			uci -q commit firewall || return 1
+			case " $(uci -q get "firewall.@zone[$n].network") " in
+			*" $CAPTIVE "*)
+				return 0
+				;;
+			esac
+			report "firewall zone 'lan' does not list network '$CAPTIVE' after the commit"
+			return 1
+		fi
+		n=$((n + 1))
+	done
+	report "there is no firewall zone named 'lan', so the client network is in no zone and its clients get no address"
+	return 1
+}
+
+# The access point that belongs to the product: mode ap with an SSID this image
+# sets. A site SSID is left alone, the same rule the wireless repair uses.
+managed_ap() {
+	[ "$(uci -q get "wireless.@wifi-iface[$1].mode")" = "ap" ] || return 1
+	case "$(uci -q get "wireless.@wifi-iface[$1].ssid")" in
+	""|OpenWrt|"$SSID")
+		return 0
+		;;
+	esac
+	return 1
+}
+
+ensure_ap() {
+	moved=0
+	n=0
+	while uci -q get "wireless.@wifi-iface[$n]" >/dev/null 2>&1; do
+		if managed_ap "$n"; then
+			case "$(uci -q get "wireless.@wifi-iface[$n].network")" in
+			""|lan)
+				uci -q set "wireless.@wifi-iface[$n].network=$CAPTIVE" || return 1
+				moved=1
+				;;
+			esac
+		fi
+		n=$((n + 1))
+	done
+	[ "$moved" = "1" ] && { uci -q commit wireless || return 1; }
+
+	# Read back: every access point this image manages has to be on the client
+	# network now, or its clients are somewhere else.
+	n=0
+	while uci -q get "wireless.@wifi-iface[$n]" >/dev/null 2>&1; do
+		if managed_ap "$n"; then
+			got="$(uci -q get "wireless.@wifi-iface[$n].network")"
+			[ "$got" = "$CAPTIVE" ] || {
+				report "wireless.@wifi-iface[$n] is on network '$got', expected '$CAPTIVE'"
+				return 1
+			}
+		fi
+		n=$((n + 1))
+	done
+	return 0
+}
+
+cmd="${1:-report}"
+own="$(owner)"
+
+if [ "$cmd" = "ensure" ] && [ "$own" != "server" ]; then
+	ensure_network || exit 1
+	ensure_dhcp || exit 1
+	ensure_zone || exit 1
+	ensure_ap || exit 1
+	own="$(owner)"
+
+	# uspot shapes the device of the network the access point is on. Now that the
+	# access point has a network of its own, point it there instead of waiting for
+	# the next interface hotplug to notice.
+	if [ -x /usr/sbin/capl6000-uspot-bind ]; then
+		/usr/sbin/capl6000-uspot-bind ||
+			report "uspot is still bound to the wrong network after the client network was set up"
+	fi
+fi
+
+case "$own" in
+image)
+	set_state image || {
+		report "could not record that this image owns the client network"
+		exit 1
+	}
+
+	# Whether the sentence below is true depends on where the access point is, so
+	# read that back instead of assuming the write above landed.
+	aps=0
+	on=0
+	other=""
+	n=0
+	while uci -q get "wireless.@wifi-iface[$n]" >/dev/null 2>&1; do
+		if managed_ap "$n"; then
+			aps=$((aps + 1))
+			net="$(uci -q get "wireless.@wifi-iface[$n].network")"
+			if [ "$net" = "$CAPTIVE" ]; then
+				on=$((on + 1))
+			else
+				other="${net:-nothing}"
+			fi
+		fi
+		n=$((n + 1))
+	done
+
+	if [ "$aps" = "0" ]; then
+		report "the client network '$CAPTIVE' is here but this unit has no access point on it: there is no wireless configuration, so nobody can join it"
+		exit 1
+	fi
+	if [ "$on" != "$aps" ]; then
+		report "the client network '$CAPTIVE' is here but the access point is on '$other', so its clients are not on the client network"
+		exit 1
+	fi
+
+	say "the WiFi clients are on this image's own network '$CAPTIVE', $CAPTIVE_IP/$CAPTIVE_PREFIX with addresses $POOL_FIRST to $POOL_LAST. The server has not taken it over yet."
+	;;
+server)
+	set_state server || {
+		report "could not record that the server owns the client network"
+		exit 1
+	}
+	ap_net=""
+	n=0
+	while uci -q get "wireless.@wifi-iface[$n]" >/dev/null 2>&1; do
+		if managed_ap "$n"; then
+			ap_net="$(uci -q get "wireless.@wifi-iface[$n].network")"
+			break
+		fi
+		n=$((n + 1))
+	done
+	say "the WiFi client network '$CAPTIVE' belongs to the server, and the access point is on '${ap_net:-nothing}'. This unit is leaving that network exactly as the server configured it."
+	;;
+*)
+	report "there is no client network '$CAPTIVE' on this unit and this image did not create one: WiFi clients have no network to join"
+	exit 1
+	;;
+esac
+
+exit 0

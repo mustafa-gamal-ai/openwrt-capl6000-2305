@@ -1,0 +1,21 @@
+#!/bin/sh /etc/rc.common
+# Say at every boot which side owns the WiFi client network.
+#
+# The uci-defaults hook creates this image's own network on the first boot and
+# then removes itself, so this is the only thing that reports the state on every
+# boot after that. It is the first line anyone reads when a cafe says the WiFi
+# does not work, so it says it in a sentence: on the image's own network, or on
+# the server's.
+#
+# The same answer is recorded for the server to read back:
+#   uci get capl6000.state.client_network
+
+START=95
+
+boot() {
+	/usr/sbin/capl6000-client-network report
+}
+
+start() {
+	/usr/sbin/capl6000-client-network report
+}
