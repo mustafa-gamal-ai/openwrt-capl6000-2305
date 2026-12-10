@@ -18,4 +18,21 @@ board_config_update
 ucidef_set_interface "lan" protocol "static" ipaddr "192.168.182.1"
 board_config_flush
 
-exit 0
+# Read back what was written to /etc/board.json. This script has no second
+# chance to notice: /bin/board_detect runs it once, while board.json is empty,
+# and never again. A board.json without this address means the unit comes up on
+# the board default, in the modem's own subnet, which is the failure this file
+# exists to prevent.
+#
+# board_detect runs it inside a command substitution, so a non-zero exit here
+# leaves only that subshell; nothing above it is aborted.
+have="$(jsonfilter -i /etc/board.json -e '@.network.lan.ipaddr' 2>/dev/null)"
+case "$have" in
+192.168.182.1*)
+	exit 0
+	;;
+esac
+
+echo "99-capl6000-lan: board.json network.lan.ipaddr is '$have', expected 192.168.182.1" > /dev/kmsg 2>/dev/null
+logger -t routerplus "board defaults: board.json network.lan.ipaddr is '$have', expected 192.168.182.1"
+exit 1

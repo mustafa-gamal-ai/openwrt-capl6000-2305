@@ -17,6 +17,15 @@ ZONENAME="Africa/Cairo"
 [ -f /etc/config/network ] || exit 1
 [ -f /etc/config/system ] || exit 1
 
+# Report a result this file did not intend, through both channels the boot log
+# carries, and remember that the hook has to stay for the next boot.
+FAIL=0
+report() {
+	echo "routerplus-defaults: $*" > /dev/kmsg 2>/dev/null
+	logger -t routerplus "defaults hook: $*"
+	FAIL=1
+}
+
 # The board default is 192.168.1.1, which is also the default of most ISP
 # modems, so leaving it collides with the modem on every install.
 #
@@ -41,6 +50,10 @@ lan_prefix="${lan_cur#*/}"
 	uci -q commit system
 }
 
+# Read it back: still the stock name means the write above did not take.
+[ "$(uci -q get system.@system[0].hostname)" = "OpenWrt" ] &&
+	report "hostname is still the stock OpenWrt after writing $HOSTNAME"
+
 # /bin/config_generate writes timezone 'UTC' on a fresh overlay, so the
 # stock value is UTC and not empty: an empty test here never fired and every
 # router kept UTC. Anything that is not UTC was set on purpose and stays.
@@ -49,6 +62,13 @@ case "$(uci -q get system.@system[0].timezone)" in
 	uci -q set system.@system[0].timezone="$TIMEZONE"
 	uci -q set system.@system[0].zonename="$ZONENAME"
 	uci -q commit system
+	;;
+esac
+
+# Read it back for the same reason: UTC after the write means it did not take.
+case "$(uci -q get system.@system[0].timezone)" in
+"" | UTC)
+	report "timezone is still UTC after writing $ZONENAME"
 	;;
 esac
 
@@ -61,9 +81,7 @@ esac
 # runs it again instead of deleting a script that did nothing.
 case "$(uci -q get network.lan.ipaddr)" in
 192.168.1.1 | 192.168.1.1/*)
-	echo "routerplus-defaults: LAN is still the board default, keeping this file for the next boot" > /dev/kmsg 2>/dev/null
-	logger -t routerplus "LAN is still the board default, keeping this file for the next boot"
-	exit 1
+	report "LAN is still the board default 192.168.1.1 after the rewrite"
 	;;
 esac
 
@@ -74,7 +92,19 @@ esac
 # version line away. To ship the short banner instead, write it unconditionally
 # and accept that the banner then carries no version.
 
-# The wireless hook is an init script, so it has to be enabled to run.
-[ -x /etc/init.d/routerplus-defaults ] && /etc/init.d/routerplus-defaults enable
+# The wireless hook is an init script, so it has to be enabled to run. A missing
+# script or a missing start link means the wireless defaults are never repaired,
+# and nothing else on the box says so.
+if [ -x /etc/init.d/routerplus-defaults ]; then
+	/etc/init.d/routerplus-defaults enable
+	[ -e /etc/rc.d/S99routerplus-defaults ] ||
+		report "routerplus-defaults did not enable, the wireless defaults will not be repaired"
+else
+	report "/etc/init.d/routerplus-defaults is not in this image, the wireless defaults will not be repaired"
+fi
 
+# /etc/init.d/boot deletes a hook that exits 0. One that exits non-zero is kept
+# and runs again next boot, which is the only second chance a result this file
+# did not intend ever gets.
+[ "$FAIL" = "0" ] || exit 1
 exit 0

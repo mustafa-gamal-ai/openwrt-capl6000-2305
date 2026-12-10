@@ -18,6 +18,15 @@
 
 [ -f /etc/config/firewall ] || exit 1
 
+# Report a result this hook did not intend, through both channels the boot log
+# carries, and remember that the hook has to stay for the next boot.
+FAIL=0
+report() {
+	echo "95-routerplus-product: $*" > /dev/kmsg 2>/dev/null
+	logger -t routerplus "product hook: $*"
+	FAIL=1
+}
+
 # --- root password -----------------------------------------------------
 # The image ships /etc/shadow with an empty root password and dropbear with
 # PasswordAuth on. On 23.05 the tunnel hook's three REJECT rules kept port 22
@@ -38,7 +47,7 @@ if [ -z "$(awk -F: '$1 == "root" { print $2 }' /etc/shadow)" ]; then
 	if [ -n "$(awk -F: '$1 == "root" { print $2 }' /etc/shadow)" ]; then
 		logger -t routerplus "root password set from the image default"
 	else
-		logger -t routerplus "WARNING: root password is still empty, passwd did not take it"
+		report "root password is still empty after passwd, the box has no root password"
 	fi
 else
 	logger -t routerplus "root password already set, left alone"
@@ -78,11 +87,36 @@ drop_old_rejects() {
 	done
 }
 
+# Read one management rule back by name after the commit. It has to be there with
+# the fields this hook writes, or the port is not actually open.
+check_rule() {
+	local name="$1" port="$2" n=0
+	while uci -q get "firewall.@rule[$n]" >/dev/null 2>&1; do
+		if [ "$(uci -q get "firewall.@rule[$n].name")" = "$name" ]; then
+			[ "$(uci -q get "firewall.@rule[$n].dest_port")" = "$port" ] &&
+				[ "$(uci -q get "firewall.@rule[$n].target")" = "ACCEPT" ] &&
+				[ "$(uci -q get "firewall.@rule[$n].src")" = "*" ] &&
+				return 0
+			report "rule $name is not the rule this hook writes"
+			return 1
+		fi
+		n=$((n + 1))
+	done
+	report "rule $name is missing after the firewall commit"
+	return 1
+}
+
 drop_old_rejects
 set_rule Router-Plus-Firewall-22 22
 set_rule Router-Plus-Firewall-80 80
 set_rule Router-Plus-Firewall-443 443
 uci -q commit firewall
+
+# Read the three rules back instead of trusting set_rule: a rule that did not
+# land is a management port that is shut, and nothing else on the box says so.
+check_rule Router-Plus-Firewall-22 22
+check_rule Router-Plus-Firewall-80 80
+check_rule Router-Plus-Firewall-443 443
 
 # --- the firmware line on the status page ------------------------------
 # LuCI prints "OpenWrt 25.12.6 / LuCI openwrt-25.12" there and the client
@@ -92,14 +126,16 @@ uci -q commit firewall
 # of the page quietly staying stock.
 JS=/www/luci-static/resources/view/status/include/10_system.js
 BRAND='LG-CAPL-6000 / LuCI openwrt-25.12.6'
-if [ -f "$JS" ] && ! grep -q 'LG-CAPL-6000' "$JS"; then
+if [ ! -f "$JS" ]; then
+	report "$JS is not in this image, the status page keeps the stock firmware line"
+elif ! grep -q 'LG-CAPL-6000' "$JS"; then
 	sed -i "s#_('Firmware Version'),(L.isObject(boardinfo.release)?.*luciversion||'')#_('Firmware Version'),'$BRAND'#" "$JS"
 	grep -q 'LG-CAPL-6000' "$JS" ||
 		sed -i "s#_('Firmware Version'),.*luciversion || '')#_('Firmware Version'),'$BRAND'#" "$JS"
 	if grep -q 'LG-CAPL-6000' "$JS"; then
 		logger -t routerplus "status page firmware line branded"
 	else
-		logger -t routerplus "WARNING: 10_system.js no longer matches, the status page keeps the stock firmware line"
+		report "10_system.js no longer matches, the status page keeps the stock firmware line"
 	fi
 fi
 
@@ -115,7 +151,11 @@ fi
 # after it is touched.
 FOOT=/usr/share/ucode/luci/template/themes/bootstrap/footer.ut
 FOOTER='<span>Powered by <a href="https://router-plus.com" target="_blank" rel="noreferrer">Router-Plus.com</a> / <a href="https://openwrt.org" target="_blank" rel="noreferrer">OpenWrt</a></span>'
-if [ -f "$FOOT" ] && grep -q '</span>' "$FOOT" && ! grep -q 'router-plus.com' "$FOOT"; then
+if [ ! -f "$FOOT" ]; then
+	report "$FOOT is not in this image, the footer stays stock"
+elif ! grep -q '</span>' "$FOOT"; then
+	report "footer.ut has no <span> block to rewrite, the footer stays stock"
+elif ! grep -q 'router-plus.com' "$FOOT"; then
 	awk -v line="$FOOTER" '
 		skip == 0 && /<span>/ { print "\t\t\t" line; skip = 1; next }
 		skip == 1 && /<\/span>/ { skip = 2; next }
@@ -125,7 +165,7 @@ if [ -f "$FOOT" ] && grep -q '</span>' "$FOOT" && ! grep -q 'router-plus.com' "$
 	if grep -q 'router-plus.com' "$FOOT"; then
 		logger -t routerplus "footer branded Router-Plus.com"
 	else
-		logger -t routerplus "WARNING: footer.ut has no <span> block to rewrite, the footer stays stock"
+		report "footer.ut was rewritten but does not carry router-plus.com, the footer stays stock"
 	fi
 fi
 
@@ -141,13 +181,27 @@ cat >/etc/banner <<'BANNER'
          -----------------------------------------------------
 BANNER
 
+# Read the banner back rather than assuming the heredoc landed.
+grep -q 'W I R E L E S S   C O N T R O L' /etc/banner ||
+	report "/etc/banner does not carry the Router+ banner after writing it"
+
 # --- SSTP client -------------------------------------------------------
 # The service, the waiter and the WAN hotplug come from this package; all
 # that is left is enabling it, and boot starts it at START=99.
 if [ -x /etc/init.d/sstpc-service ]; then
 	/etc/init.d/sstpc-service enable
 	/etc/init.d/sstpc-service start
+	# enable has to leave a start link behind, or boot never starts the waiter
+	[ -e /etc/rc.d/S99sstpc-service ] ||
+		report "/etc/init.d/sstpc-service did not enable, the tunnel will not start at boot"
+else
+	report "/etc/init.d/sstpc-service is not in this image, the tunnel will not start"
 fi
 
 sync
+
+# /etc/init.d/boot deletes a hook that exits 0. One that exits non-zero is kept
+# and runs again next boot, which is the only second chance a result this file
+# did not intend ever gets.
+[ "$FAIL" = "0" ] || exit 1
 exit 0
