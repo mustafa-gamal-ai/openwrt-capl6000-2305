@@ -18,21 +18,35 @@ board_config_update
 ucidef_set_interface "lan" protocol "static" ipaddr "192.168.182.1"
 board_config_flush
 
-# Read back what was written to /etc/board.json. This script has no second
-# chance to notice: /bin/board_detect runs it once, while board.json is empty,
-# and never again. A board.json without this address means the unit comes up on
-# the board default, in the modem's own subnet, which is the failure this file
-# exists to prevent.
+# Read back what board_config_flush wrote, from ${CFG}. This script has no
+# second chance to notice: /bin/board_detect runs it once, in a subshell, while
+# /etc/board.json is still empty, and moves ${CFG} into place only after every
+# board.d script has run. So the readback reads ${CFG}, the file the flush
+# actually wrote; /etc/board.json does not exist yet at this point. A generated
+# config without this address leaves the unit on the board default, in the
+# modem's own subnet, which is the failure this file exists to prevent.
 #
-# board_detect runs it inside a command substitution, so a non-zero exit here
-# leaves only that subshell; nothing above it is aborted.
-have="$(jsonfilter -i /etc/board.json -e '@.network.lan.ipaddr' 2>/dev/null)"
+# The readback uses the jshn helpers that uci-defaults.sh already sources, not
+# jsonfilter: jsonfilter is a separate package and this image does not select
+# it, so a jsonfilter readback would report a missing address on every boot.
+#
+# It runs in its own subshell so it cannot disturb the JSON state board_detect
+# shares with the scripts it sources, and a non-zero exit here stays inside
+# that subshell; nothing above it is aborted.
+have="$(
+	json_init
+	json_load "$(cat "${CFG:-/etc/board.json}" 2>/dev/null)" || exit 1
+	json_select network >/dev/null 2>&1 || exit 1
+	json_select lan >/dev/null 2>&1 || exit 1
+	json_get_var ip ipaddr || exit 1
+	printf '%s' "$ip"
+)"
 case "$have" in
 192.168.182.1*)
 	exit 0
 	;;
 esac
 
-echo "99-capl6000-lan: board.json network.lan.ipaddr is '$have', expected 192.168.182.1" > /dev/kmsg 2>/dev/null
-logger -t routerplus "board defaults: board.json network.lan.ipaddr is '$have', expected 192.168.182.1"
+echo "99-capl6000-lan: generated network.lan.ipaddr is '$have', expected 192.168.182.1" > /dev/kmsg 2>/dev/null
+logger -t routerplus "board defaults: generated network.lan.ipaddr is '$have', expected 192.168.182.1"
 exit 1
