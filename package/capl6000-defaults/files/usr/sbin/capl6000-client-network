@@ -89,17 +89,65 @@ ensure_network() {
 	return 0
 }
 
+# The pools that serve the client network, however they were created. A pool is
+# identified by the interface it serves, not by the name of its section: the
+# server, or a technician, can add one as an anonymous section, and a second pool
+# on the same interface hands out addresses from a range nothing else expects.
+# Every match is printed, one per line, because more than one pool on an interface
+# is a state this script reports rather than resolves.
+pool_sections() {
+	n=0
+	found=""
+	while uci -q get "dhcp.@dhcp[$n]" >/dev/null 2>&1; do
+		if [ "$(uci -q get "dhcp.@dhcp[$n].interface")" = "$CAPTIVE" ]; then
+			found="$found @dhcp[$n]"
+		fi
+		n=$((n + 1))
+	done
+	[ -n "$found" ] || return 1
+	for sec in $found; do
+		printf '%s\n' "$sec"
+	done
+}
+
 # A pool is only created when there is none. A pool that exists is left as it is,
 # even on a network this side owns: a technician who changed the range keeps it.
 ensure_dhcp() {
-	if ! uci -q get "dhcp.$CAPTIVE" >/dev/null 2>&1; then
-		uci -q set "dhcp.$CAPTIVE=dhcp" || return 1
-		uci -q set "dhcp.$CAPTIVE.interface=$CAPTIVE" || return 1
-		uci -q set "dhcp.$CAPTIVE.start=$POOL_START" || return 1
-		uci -q set "dhcp.$CAPTIVE.limit=$POOL_LIMIT" || return 1
-		uci -q set "dhcp.$CAPTIVE.leasetime=$POOL_LEASE" || return 1
-		uci -q commit dhcp || return 1
+	if secs="$(pool_sections)"; then
+		n=0
+		for sec in $secs; do
+			logger -t routerplus "client network: '$CAPTIVE' already has a pool in dhcp.$sec (start $(uci -q get "dhcp.$sec.start") limit $(uci -q get "dhcp.$sec.limit")); leaving it as it is"
+			n=$((n + 1))
+		done
+		[ "$n" -gt 1 ] && logger -t routerplus "client network: there are $n pools on '$CAPTIVE' and this unit is leaving all of them as they are; it does not know which of them hands out the addresses"
+		return 0
 	fi
+
+	# The pool this image creates is named 'captive'. If that name is already
+	# taken by a section that serves another network, writing here would rewrite
+	# that pool's interface, range and lease time - someone else's clients would
+	# start getting addresses from this image's range. Leave it alone and say what
+	# has actually happened by the time this refuses: the network's address is
+	# written (ensure_network ran), and the zone and the access point were not
+	# touched (ensure_zone and ensure_ap come after this), so the access point is
+	# still on whatever network it was on.
+	if uci -q get "dhcp.$CAPTIVE" >/dev/null 2>&1; then
+		other="$(uci -q get "dhcp.$CAPTIVE.interface")"
+		if [ -n "$other" ]; then
+			where="serves '$other'"
+		else
+			where="has no interface set"
+		fi
+		report "DHCP setup for '$CAPTIVE' did not complete: the pool named '$CAPTIVE' already exists and $where, and this unit will not write over it. The network's address is set, the access point was not moved to it, and clients on '$CAPTIVE' get no address"
+		return 1
+	fi
+
+	uci -q set "dhcp.$CAPTIVE=dhcp" || return 1
+	uci -q set "dhcp.$CAPTIVE.interface=$CAPTIVE" || return 1
+	uci -q set "dhcp.$CAPTIVE.start=$POOL_START" || return 1
+	uci -q set "dhcp.$CAPTIVE.limit=$POOL_LIMIT" || return 1
+	uci -q set "dhcp.$CAPTIVE.leasetime=$POOL_LEASE" || return 1
+	uci -q commit dhcp || return 1
 	got="$(uci -q get "dhcp.$CAPTIVE.interface")"
 	[ "$got" = "$CAPTIVE" ] || {
 		report "dhcp.$CAPTIVE.interface is '$got', expected '$CAPTIVE': clients on the client network would get no address"
@@ -144,14 +192,15 @@ ensure_zone() {
 # device and subnet are never touched, and a pool that exists is never rewritten,
 # even when it looks wrong.
 ensure_missing_pool() {
-	n=0
-	while uci -q get "dhcp.@dhcp[$n]" >/dev/null 2>&1; do
-		if [ "$(uci -q get "dhcp.@dhcp[$n].interface")" = "$CAPTIVE" ]; then
-			logger -t routerplus "client network: the server owns '$CAPTIVE' and its pool is start $(uci -q get "dhcp.@dhcp[$n].start") limit $(uci -q get "dhcp.@dhcp[$n].limit"); leaving it as the server wrote it"
-			return 0
-		fi
-		n=$((n + 1))
-	done
+	if secs="$(pool_sections)"; then
+		n=0
+		for sec in $secs; do
+			logger -t routerplus "client network: the server owns '$CAPTIVE' and its pool is start $(uci -q get "dhcp.$sec.start") limit $(uci -q get "dhcp.$sec.limit"); leaving it as the server wrote it"
+			n=$((n + 1))
+		done
+		[ "$n" -gt 1 ] && logger -t routerplus "client network: there are $n pools on '$CAPTIVE' and this unit is leaving all of them as the server wrote them; it does not know which of them hands out the addresses"
+		return 0
+	fi
 
 	addr="$(uci -q get "network.$CAPTIVE.ipaddr")"
 	addr="${addr%% *}"
