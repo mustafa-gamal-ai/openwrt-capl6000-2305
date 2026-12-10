@@ -1,0 +1,10 @@
+#!/bin/sh
+# Re-bind uspot whenever an interface comes up.
+#
+# The AP's network can move after the image was flashed (the server's Stage 2
+# creates it), and uspot has to follow. The bind script is idempotent and does
+# nothing when the value already matches, so this runs on every ifup and
+# ifupdate without churning the config.
+[ "$ACTION" = "ifup" ] || [ "$ACTION" = "ifupdate" ] || exit 0
+[ -x /usr/sbin/capl6000-uspot-bind ] || exit 0
+/usr/sbin/capl6000-uspot-bind

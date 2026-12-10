@@ -1,18 +1,20 @@
 #!/bin/sh
-# CAPL-6000: the client facing network interface is 'lan', whose device is
-# br-lan. uspot reads network.<interface>.device and passes that name to the
-# ratelimit daemon, so this must match what netifd has up.
-# Only touches uspot sections that exist and have no interface set.
+# CAPL-6000: bind uspot to the network the hotspot's access point is on.
+#
+# This file runs once, on a fresh overlay. It used to be the only place the
+# binding happened, so it wrote 'lan' at first boot and never looked again: when
+# the AP moved to another network, the portal kept watching 'lan' and never saw
+# a client.
+#
+# The binding now lives in /usr/sbin/capl6000-uspot-bind, which the iface
+# hotplug also runs on every boot and after every wireless change. This hook
+# stays as the first-boot case, and it exits non-zero when the bind did not take,
+# so it is kept for the next boot instead of deleting a hook that did nothing.
 
-[ -f /etc/config/uspot ] || exit 0
+if [ ! -x /usr/sbin/capl6000-uspot-bind ]; then
+	echo "90-capl6000-uspot: /usr/sbin/capl6000-uspot-bind is missing" > /dev/kmsg 2>/dev/null
+	logger -t routerplus "uspot hook: /usr/sbin/capl6000-uspot-bind is missing, uspot is not bound"
+	exit 1
+fi
 
-n=0
-while uci -q get "uspot.@uspot[$n]" >/dev/null 2>&1; do
-	if [ -z "$(uci -q get "uspot.@uspot[$n].interface")" ]; then
-		uci -q set "uspot.@uspot[$n].interface=lan"
-	fi
-	n=$((n + 1))
-done
-
-uci -q commit uspot
-exit 0
+/usr/sbin/capl6000-uspot-bind

@@ -32,6 +32,10 @@ define Package/capl6000-defaults/install
 	$(INSTALL_BIN) ./files/etc/uci-defaults/90-capl6000-uspot $(1)/etc/uci-defaults/90-capl6000-uspot
 	$(INSTALL_DIR) $(1)/etc/board.d
 	$(INSTALL_BIN) ./files/etc/board.d/99-capl6000-lan $(1)/etc/board.d/99-capl6000-lan
+	$(INSTALL_DIR) $(1)/usr/sbin
+	$(INSTALL_BIN) ./files/usr/sbin/capl6000-uspot-bind $(1)/usr/sbin/capl6000-uspot-bind
+	$(INSTALL_DIR) $(1)/etc/hotplug.d/iface
+	$(INSTALL_BIN) ./files/etc/hotplug.d/iface/80-capl6000-uspot $(1)/etc/hotplug.d/iface/80-capl6000-uspot
 endef
 
 $(eval $(call BuildPackage,capl6000-defaults))

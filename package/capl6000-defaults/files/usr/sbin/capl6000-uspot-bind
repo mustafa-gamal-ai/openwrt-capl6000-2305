@@ -1,0 +1,85 @@
+#!/bin/sh
+# Point uspot at the network the hotspot's access point is actually on.
+#
+# uspot shapes traffic on the device of network.<interface>, so its 'interface'
+# option has to name the network the AP wifi-iface is attached to. That is 'lan'
+# on a stock unit, but the server's Stage 2 moves the AP onto a network of its
+# own ('captive' on the unit under test), and uspot kept watching 'lan' because
+# the old hook wrote the value once, at first boot, and only when it was empty.
+#
+# Run from 90-capl6000-uspot on a fresh overlay, and from the iface hotplug on
+# every boot and after every wireless change, so the value follows the AP
+# instead of being frozen at whatever it was on the first boot.
+#
+# Idempotent, and it reads back what it wrote. A commit that does not take is
+# the same silent failure the LAN-address hook had: it is reported here and the
+# script exits non-zero, which keeps the uci-defaults hook for the next boot
+# instead of deleting a hook that did nothing.
+
+[ -f /etc/config/uspot ] || exit 0
+[ -f /etc/config/wireless ] || exit 0
+
+report() {
+	echo "capl6000-uspot-bind: $*" > /dev/kmsg 2>/dev/null
+	logger -t routerplus "uspot-bind: $*"
+}
+
+# The network of the first access point in the wireless config. A unit with
+# several APs gets the first one, which is the one the portal serves.
+ap_network() {
+	n=0
+	while uci -q get "wireless.@wifi-iface[$n]" >/dev/null 2>&1; do
+		if [ "$(uci -q get "wireless.@wifi-iface[$n].mode")" = "ap" ]; then
+			uci -q get "wireless.@wifi-iface[$n].network"
+			return 0
+		fi
+		n=$((n + 1))
+	done
+	return 1
+}
+
+# 'lan' is the network the board puts the AP on (99-capl6000-lan), and it is what
+# the old hook wrote. It is the right value while there is no AP to ask yet, on a
+# first boot before the wireless config has been generated.
+net="$(ap_network)"
+[ -n "$net" ] || net=lan
+
+changed=0
+n=0
+while uci -q get "uspot.@uspot[$n]" >/dev/null 2>&1; do
+	if [ "$(uci -q get "uspot.@uspot[$n].interface")" != "$net" ]; then
+		# A set that does not take is not fatal here: the readback below is the
+		# one place that reports it, with the section it failed on.
+		uci -q set "uspot.@uspot[$n].interface=$net" || :
+		changed=1
+	fi
+	n=$((n + 1))
+done
+
+if [ "$changed" = "1" ]; then
+	if uci -q commit uspot; then
+		logger -t routerplus "uspot bound to the AP network '$net'"
+		# uspot reads its interface at start. rc.common turns reload into
+		# restart for a service that has no reload of its own.
+		[ -x /etc/init.d/uspot ] && /etc/init.d/uspot reload >/dev/null 2>&1
+	else
+		report "uci commit uspot failed, the binding is not saved"
+		exit 1
+	fi
+fi
+
+# Read back what was written rather than trusting the branch above.
+bad=""
+n=0
+while uci -q get "uspot.@uspot[$n]" >/dev/null 2>&1; do
+	[ "$(uci -q get "uspot.@uspot[$n].interface")" = "$net" ] ||
+		bad="$bad uspot.@uspot[$n]"
+	n=$((n + 1))
+done
+
+if [ -n "$bad" ]; then
+	report "$bad not on '$net' after commit"
+	exit 1
+fi
+
+exit 0
