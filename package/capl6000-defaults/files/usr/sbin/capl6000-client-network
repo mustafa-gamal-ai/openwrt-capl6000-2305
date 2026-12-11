@@ -95,11 +95,23 @@ set_state() {
 }
 
 ensure_network() {
-	uci -q set "network.$CAPTIVE=interface" || return 1
-	uci -q set "network.$CAPTIVE.proto=static" || return 1
+	uci -q set "network.$CAPTIVE=interface" || {
+		report "could not write network.$CAPTIVE as an interface, so the client network was not created and nothing was written to network"
+		return 1
+	}
+	uci -q set "network.$CAPTIVE.proto=static" || {
+		report "could not set network.$CAPTIVE.proto to static, so the client network was not created and nothing was committed"
+		return 1
+	}
 	uci -q delete "network.$CAPTIVE.ipaddr" >/dev/null 2>&1 || :
-	uci -q add_list "network.$CAPTIVE.ipaddr=$CAPTIVE_IP/$CAPTIVE_PREFIX" || return 1
-	uci -q commit network || return 1
+	uci -q add_list "network.$CAPTIVE.ipaddr=$CAPTIVE_IP/$CAPTIVE_PREFIX" || {
+		report "could not add $CAPTIVE_IP/$CAPTIVE_PREFIX to network.$CAPTIVE.ipaddr, so the client network has no address and nothing was committed"
+		return 1
+	}
+	uci -q commit network || {
+		report "uci commit network failed, so the client network is in uci's staged changes and not in /etc/config/network: it will not survive a reboot and nothing was saved"
+		return 1
+	}
 	got="$(uci -q get "network.$CAPTIVE.ipaddr")"
 	[ "$got" = "$CAPTIVE_IP/$CAPTIVE_PREFIX" ] || {
 		report "network.$CAPTIVE.ipaddr is '$got' after the commit, expected $CAPTIVE_IP/$CAPTIVE_PREFIX"
@@ -573,7 +585,10 @@ ensure_dhcp() {
 		return 0
 	fi
 
-	uci -q set "dhcp.$CAPTIVE=dhcp" || return 1
+	uci -q set "dhcp.$CAPTIVE=dhcp" || {
+		report "could not write dhcp.$CAPTIVE as a pool for the client network, so its clients get no address and nothing was committed"
+		return 1
+	}
 	# Same discipline as add_pool: a write that fails after the section exists leaves a
 	# half-built section in the delta, and the next boot would refuse to create anything
 	# while it is staged. Drop our own section; staging that is not ours is not touched.
@@ -612,8 +627,14 @@ ensure_zone() {
 				return 0
 				;;
 			esac
-			uci -q add_list "firewall.@zone[$n].network=$CAPTIVE" || return 1
-			uci -q commit firewall || return 1
+			uci -q add_list "firewall.@zone[$n].network=$CAPTIVE" || {
+				report "could not add network '$CAPTIVE' to firewall zone 'lan', so DHCP requests from its clients are dropped before dnsmasq sees them and nothing was committed"
+				return 1
+			}
+			uci -q commit firewall || {
+				report "uci commit firewall failed, so the client network is in uci's staged changes and not in /etc/config/firewall: it is in no zone after a reboot and nothing was saved"
+				return 1
+			}
 			case " $(uci -q get "firewall.@zone[$n].network") " in
 			*" $CAPTIVE "*)
 				return 0
@@ -710,7 +731,10 @@ ensure_missing_pool() {
 		return 0
 	fi
 
-	uci -q set "dhcp.$CAPTIVE=dhcp" || return 1
+	uci -q set "dhcp.$CAPTIVE=dhcp" || {
+		report "could not write dhcp.$CAPTIVE as a pool for the client network the server owns, so its clients get no address and nothing was committed"
+		return 1
+	}
 	# Same discipline as add_pool, and the commit goes through the same check: a bare
 	# "uci commit dhcp" here would save any change staged in the package since the guard
 	# at the top of this function, and report success for it.
@@ -756,14 +780,22 @@ ensure_ap() {
 		if managed_ap "$n"; then
 			case "$(uci -q get "wireless.@wifi-iface[$n].network")" in
 			""|lan)
-				uci -q set "wireless.@wifi-iface[$n].network=$CAPTIVE" || return 1
+				uci -q set "wireless.@wifi-iface[$n].network=$CAPTIVE" || {
+					report "could not move wireless.@wifi-iface[$n] onto network '$CAPTIVE', so its clients are not on the client network and nothing was committed"
+					return 1
+				}
 				moved=1
 				;;
 			esac
 		fi
 		n=$((n + 1))
 	done
-	[ "$moved" = "1" ] && { uci -q commit wireless || return 1; }
+	[ "$moved" = "1" ] && {
+		uci -q commit wireless || {
+			report "uci commit wireless failed, so the access point is in uci's staged changes and not in /etc/config/wireless: it goes back to its old network on the next reboot and nothing was saved"
+			return 1
+		}
+	}
 
 	# Read back: every access point this image manages has to be on the client
 	# network now, or its clients are somewhere else.
