@@ -304,9 +304,24 @@ cp "$BREED_INITRAMFS" "$OUT/$OUT_BREED_INITRAMFS"
 cp "$BREED_SYSUPGRADE" "$OUT/$OUT_BREED_SYSUPGRADE"
 # OpenWrt writes a manifest of every installed package beside the images. It is
 # the build's own record of what is in the image, which is the difference between
-# a package the seed does not name and a package that is not there.
-cp "$IMAGE_PREFIX.manifest" "$OUT/" 2>/dev/null ||
-	echo "WARNING: $IMAGE_PREFIX.manifest is not in $BIN, this build carries no package list" >&2
+# a package the seed does not name and a package that is not there. The name it
+# writes is the build's business, not ours: a copy that constructs one name
+# carries nothing when that name is wrong, and that is what this build did. Take
+# whatever .manifest is there, and say which ones went into the artifact.
+MANIFESTS=
+for m in "$BIN"/*.manifest; do
+	[ -f "$m" ] || continue
+	cp "$m" "$OUT/"
+	MANIFESTS="$MANIFESTS $(basename "$m")"
+done
+if [ -n "$MANIFESTS" ]; then
+	MANIFEST_TEXT="Package lists from the build:"
+	for m in $MANIFESTS; do MANIFEST_TEXT="$MANIFEST_TEXT
+  $m"; done
+else
+	MANIFEST_TEXT="No package list in this build: OpenWrt wrote no .manifest beside the images."
+	echo "WARNING: no .manifest in $BIN, this build carries no package list" >&2
+fi
 
 cat >"$OUT/artifacts.txt" <<ARTIFACTS
 CAPL-6000 images, built $(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -336,6 +351,8 @@ Names inside the OpenWrt build tree, for anyone reproducing the build:
   $BREED_SYSUPGRADE -> $OUT_BREED_SYSUPGRADE
 
 sha256 of every artifact is in checksums.txt.
+
+$MANIFEST_TEXT
 ARTIFACTS
 
 (
