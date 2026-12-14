@@ -65,23 +65,62 @@ while :; do
 		ntpd -n -q -p 0.openwrt.pool.ntp.org -p 1.openwrt.pool.ntp.org >/dev/null 2>&1
 	fi
 
-	# 3. The tunnel name comes from the uplink's MAC, not from $RANDOM as the v2
+	# 3. The tunnel name comes from the factory MAC, not from $RANDOM as the v2
 	#    script had it. The name is what the concentrator sees, so a router that
 	#    reboots or is factory reset has to present the same one to be
 	#    recognised again; with a random suffix every restart looked like a new
-	#    router. Recomputed every attempt, because the uplink device can change.
+	#    router. Recomputed every attempt, which now costs nothing: the answer is
+	#    the same every time.
 	#
-	#    The device is the one carrying the default route. It used to be read
-	#    from network.interface.wan, which only exists on a unit whose uplink is
-	#    called wan: with a WiFi uplink that returned nothing, the name was
-	#    derived from eth0 instead, and eth0 may not be the WAN port and moves
-	#    if the port assignment changes. eth0 stays as the fallback for the case
-	#    where no default route exists yet.
+	#    The address is the FACTORY one, from eth0, not the one on whichever
+	#    device carries the default route. Following the uplink made one unit
+	#    present different names: on this board eth0 and eth1 both come from ART
+	#    offset 0x110c, with eth1 the factory value plus one, and the radio takes
+	#    its own from the calibration block - so the same router on a cable, on a
+	#    WiFi uplink and on a USB modem was three routers to the server, and a
+	#    customer who changed how the unit was uplinked looked like a new device.
+	#    eth0 is bound to the factory value in the device tree, so it is the same
+	#    on every boot, every reset and every uplink, and it exists before any
+	#    uplink does.
+	#
+	#    The string is a CONTRACT with the concentrator: "no-config-ap-" and the
+	#    last six hex digits of the factory MAC, which is 16.7 million names
+	#    rather than the 65,536 four digits gave. Do not widen it or change its
+	#    shape in one repository alone - the WR842N feed package writes the same
+	#    string, and a unit from either line has to be readable by the same
+	#    server.
+	#
+	#    A blank, all-ones or locally administered address is not a factory one:
+	#    a board whose ART is empty gets a random address at every boot, and a
+	#    name built from it would change on every reset. Those fall back to the
+	#    uplink device, with a warning in the log, because a name that changes is
+	#    worse than one that is only sometimes right - and silence would hide it.
+	mac_usable() {
+		case "$1" in
+		"" | 00:00:00:00:00:00 | ff:ff:ff:ff:ff:ff) return 1 ;;
+		esac
+		# The locally administered bit: set means the kernel made the address up.
+		[ $((0x${1%%:*} & 2)) -eq 0 ] || return 1
+		return 0
+	}
+
+	factory_mac() {
+		for dev in eth0 br-lan; do
+			m=$(cat "/sys/class/net/$dev/address" 2>/dev/null)
+			mac_usable "$m" && { printf '%s' "$m"; return 0; }
+		done
+		return 1
+	}
+
 	wan_dev=$(default_dev)
 	[ -n "$wan_dev" ] || wan_dev=eth0
-	mac=$(cat "/sys/class/net/$wan_dev/address" 2>/dev/null)
-	suffix=$(printf '%s' "$mac" | tr -d ':' | tr 'A-F' 'a-f' | tail -c 4)
-	[ -n "$suffix" ] || suffix=0000
+	mac=$(factory_mac)
+	if [ -z "$mac" ]; then
+		mac=$(cat "/sys/class/net/$wan_dev/address" 2>/dev/null)
+		logger -t routerplus "WARNING: no factory MAC on eth0 or br-lan; the tunnel name follows $wan_dev and will change if the uplink does"
+	fi
+	suffix=$(printf '%s' "$mac" | tr -d ':' | tr 'A-F' 'a-f' | tail -c 6)
+	[ -n "$suffix" ] || suffix=000000
 	TUNNEL_USER="no-config-ap-$suffix"
 
 	logger -t routerplus "starting sstpc as $TUNNEL_USER, attempt $attempt, clock $(date -u '+%Y-%m-%d %H:%M:%S') UTC"
