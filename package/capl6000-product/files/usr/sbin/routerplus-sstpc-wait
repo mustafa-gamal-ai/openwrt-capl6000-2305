@@ -133,10 +133,16 @@ while :; do
 	# default, so at level 1 a failed certificate check lands in logread as
 	# "sstpc: Server certificated failed verification, ignoring", and nothing
 	# is logged when the check passes. The dial continues either way.
+	# mtu/mru 1400 are passed through to pppd. Not tunable: SSTP carries PPP inside TLS inside TCP, so a packet leaving
+	# through the tunnel is about 67 bytes bigger on the wire than its payload (outer IPv4 20 + TCP 20 + TLS record 5 +
+	# AEAD tag 16 + SSTP header 4 + PPP 2), and pppd's own 1500 cannot fit any 1500-byte outer path. With 1500 both ends
+	# advertise MSS 1460 and the first segment past ~1433 is dropped in the outer path with nothing telling the sender,
+	# which reads as a session that stalls right after the SSH banner. 1400 needs an outer path of at least 1467, which
+	# holds on Ethernet 1500, PPPoE 1492 and an IPv6 outer path at 1500.
 	/usr/bin/sstpc --cert-warn --log-level 1 --save-server-route \
 		--user "$TUNNEL_USER" \
 		--password "$PASSWORD" \
-		"$SERVER" usepeerdns noauth noipdefault
+		"$SERVER" usepeerdns noauth noipdefault mtu 1400 mru 1400
 
 	if [ "$had_route" = "1" ]; then
 		delay=10
