@@ -1,0 +1,27 @@
+#!/bin/sh
+# pppd runs this once a dial has negotiated an address. Arguments: $1 interface, $2 tty, $3 speed, $4 local-ip, $5 peer-ip.
+#
+# The API reaches this router's tunnel address from ONE address on the server side, over the WireGuard transit between the
+# VPS and the concentrator. This router has no route to that address, so a reply to it follows the default route and dies in
+# the internet: the server opens the TCP connection, never sees the answer, and reports CONNECT_TIMEOUT against a router
+# that is perfectly healthy. Found on a live unit on 15 December 2026 after 35 onboarding attempts.
+#
+# The route is installed HERE, on every dial, rather than by an onboarding stage, so it survives every reboot and every
+# redial with no persistence trick: the event is the persistence. A /32 because it is one host, not our internal network.
+#
+# No gate on the peer address, deliberately. An empty or unexpected argument order would make a gate skip silently, and a
+# silent skip is another CONNECT_TIMEOUT with nothing in the log to explain it; the interface name is the only thing needed,
+# and `ip route replace` keeps a second run harmless.
+IF="${IFNAME:-$1}"
+if [ -z "$IF" ]; then
+	logger -t routerplus "WARNING: ip-up ran with no interface name, the route to the server was not installed"
+	exit 0
+fi
+ip route replace 10.250.77.1/32 dev "$IF" 2>/dev/null ||
+	ip route add 10.250.77.1/32 dev "$IF" 2>/dev/null
+if ip route 2>/dev/null | grep -q 10.250.77.1; then
+	logger -t routerplus "route to the server (10.250.77.1) installed on $IF"
+else
+	logger -t routerplus "WARNING: could not install the route to the server (10.250.77.1) on $IF"
+fi
+exit 0
