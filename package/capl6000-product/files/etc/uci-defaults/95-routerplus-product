@@ -53,9 +53,20 @@ else
 	logger -t routerplus "root password already set, left alone"
 fi
 
-# --- management ports open from the WAN --------------------------------
-# No REJECT rule in front of SSH or LuCI, in any image. Keyed by name so this
-# file can run twice without duplicating anything.
+# --- management ports, LAN only ----------------------------------------
+# These three rules used to be written with src=*, which made a freshly flashed
+# unit reachable from the INTERNET on 22, 80 and 443 while it still carried the
+# shared first-boot root password. The owner's decision (16 December 2026) is
+# that SSH stays open as it is - "كفاية تعقيد" - so the ports stay open, but only
+# from the LAN, which is where the bench and the technician actually are.
+#
+# Nothing in onboarding needs the WAN side: the server reaches a router over the
+# tunnel (Stage 1 installs an nft include that accepts 22 and 443 from ppp*/sstp*),
+# never from outside. A unit behind a public address is now reachable only from
+# its own LAN until it is onboarded.
+#
+# Keyed by name so this file can run twice without duplicating anything, and it
+# rewrites src on every run, so a unit that runs this hook again is corrected.
 set_rule() {
 	local name="$1" port="$2" idx=-1 n=0
 	while uci -q get "firewall.@rule[$n]" >/dev/null 2>&1; do
@@ -64,7 +75,7 @@ set_rule() {
 	done
 	[ "$idx" -ge 0 ] || { uci -q add firewall rule >/dev/null; idx=$n; }
 	uci -q set "firewall.@rule[$idx].name=$name"
-	uci -q set "firewall.@rule[$idx].src=*"
+	uci -q set "firewall.@rule[$idx].src=lan"
 	uci -q set "firewall.@rule[$idx].proto=tcp"
 	uci -q set "firewall.@rule[$idx].dest_port=$port"
 	uci -q set "firewall.@rule[$idx].target=ACCEPT"
@@ -95,9 +106,9 @@ check_rule() {
 		if [ "$(uci -q get "firewall.@rule[$n].name")" = "$name" ]; then
 			[ "$(uci -q get "firewall.@rule[$n].dest_port")" = "$port" ] &&
 				[ "$(uci -q get "firewall.@rule[$n].target")" = "ACCEPT" ] &&
-				[ "$(uci -q get "firewall.@rule[$n].src")" = "*" ] &&
+				[ "$(uci -q get "firewall.@rule[$n].src")" = "lan" ] &&
 				return 0
-			report "rule $name is not the rule this hook writes"
+			report "rule $name is not the rule this hook writes (src must be lan, not *)"
 			return 1
 		fi
 		n=$((n + 1))
