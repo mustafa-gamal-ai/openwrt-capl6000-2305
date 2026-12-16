@@ -10,6 +10,14 @@
 # /etc/uci-defaults/95-routerplus-product (image) or 96-routerplus-defaults (feed) sets the default password on the unit's
 # first boot. So the artifact is judged on the pair - the field AND whether a writer travels in the same image:
 #
+# THIS WAS A DECISION, NOT A DEFAULT (16 Dec, recorded so the next reader does not re-open it by accident). Three shapes were
+# put to the owner of the product: (A) ship empty and let the first-boot hook fill it, with this check enforcing that the
+# filler travels in the artifact; (B) hash the default into /etc/shadow at build time so the image never ships empty; (C) make
+# the hook fail the boot when it cannot set the password. A was chosen, C was ruled out (a box that will not boot is worse
+# than a box with no password on a bench), and B is the thing to revisit if a single unit is ever found in the field with an
+# empty field - B makes the exposure accepted on 16 Dec unconditional rather than first-boot-dependent, so it is a
+# conversation, not a patch. Until then A is the design, and this check is what holds it:
+#
 #   field has a hash            PASS   a real password is in the image
 #   field is '!' or '*'         PASS   deliberately locked, password login off; noted, not a fault
 #   field empty, writer present PASS   empty by design, set on first boot; names the writer
