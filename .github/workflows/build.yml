@@ -31,6 +31,14 @@ jobs:
       # The build needs roughly 25 GB, and a cache restore happens before
       # build.sh's own cleanup would run, so the space is freed first. build.sh
       # repeats this; running it twice is harmless.
+      # The published-image root-password check unpacks the image it is about to publish (scripts/check-root-password.sh).
+      # It refuses to pass an image it cannot open, so the tool it needs is installed here by name rather than assumed to
+      # be on the runner: a build that stops because of a missing unpacker costs an hour and has nothing to do with the image.
+      - name: Install the image inspector
+        run: |
+          command -v unsquashfs || sudo apt-get install -y squashfs-tools
+          unsquashfs -version | head -n 1
+
       - name: Free disk space
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \

@@ -31,20 +31,23 @@ if [ -d "$TARGET" ]; then
 else
   [ -f "$TARGET" ] || fail "$TARGET does not exist"
   SHADOW=''; WRITERS=''
-  if command -v unsquashfs >/dev/null 2>&1; then
-    OFF=$(grep -abo 'hsqs' "$TARGET" 2>/dev/null | head -n 1 | cut -d: -f1)
-    if [ -n "${OFF:-}" ]; then
-      SHADOW=$(unsquashfs -o "$OFF" -cat "$TARGET" etc/shadow 2>/dev/null)
-      WRITERS=$(unsquashfs -o "$OFF" -ls "$TARGET" etc/uci-defaults 2>/dev/null)
-      [ -n "$SHADOW" ] && WHAT="squashfs at offset $OFF in $TARGET"
+  OFF=$(grep -abo 'hsqs' "$TARGET" 2>/dev/null | head -n 1 | cut -d: -f1)
+  if [ -n "${OFF:-}" ]; then
+    if ! command -v unsquashfs >/dev/null 2>&1; then
+      fail "this image is squashfs (magic at byte $OFF) and unsquashfs is NOT INSTALLED on this host, so its root filesystem cannot be read. Install squashfs-tools and run the build again - Debian/Ubuntu: apt-get install -y squashfs-tools; Alpine: apk add squashfs-tools. This check will not pass an image it cannot open, so the build stops here until the tool is present."
     fi
-  fi
-  if [ -z "$WHAT" ] && command -v debugfs >/dev/null 2>&1; then
+    SHADOW=$(unsquashfs -o "$OFF" -cat "$TARGET" etc/shadow 2>/dev/null)
+    WRITERS=$(unsquashfs -o "$OFF" -ls "$TARGET" etc/uci-defaults 2>/dev/null)
+    [ -n "$SHADOW" ] && WHAT="squashfs at offset $OFF in $TARGET"
+    [ -n "$WHAT" ] || fail "unsquashfs is installed and found the squashfs at byte $OFF, but could not read /etc/shadow out of $TARGET. That is an image or file problem, not a tooling one - unpack it by hand (unsquashfs -o $OFF $TARGET) and look."
+  elif command -v debugfs >/dev/null 2>&1; then
     SHADOW=$(debugfs -R "cat /etc/shadow" "$TARGET" 2>/dev/null)
     WRITERS=$(debugfs -R "ls -l /etc/uci-defaults" "$TARGET" 2>/dev/null)
     [ -n "$SHADOW" ] && WHAT="ext4 filesystem in $TARGET"
+    [ -n "$WHAT" ] || fail "no squashfs magic in $TARGET and debugfs could not open it as ext4. That is neither of the two shapes this check knows; unpack it by hand and read /etc/shadow before publishing."
+  else
+    fail "cannot read $TARGET: no squashfs magic found, and NEITHER unsquashfs NOR debugfs is installed on this host. Install squashfs-tools (Debian/Ubuntu: apt-get install -y squashfs-tools; Alpine: apk add squashfs-tools) - or e2fsprogs for an ext4 image - and run the build again."
   fi
-  [ -n "$WHAT" ] || fail "could not read a root filesystem out of $TARGET (no unsquashfs, no debugfs, or an image neither can open). An artifact nobody can read is not a pass."
 fi
 
 [ -n "${SHADOW:-}" ] || fail "no /etc/shadow inside $WHAT: the image has no root account file at all"
