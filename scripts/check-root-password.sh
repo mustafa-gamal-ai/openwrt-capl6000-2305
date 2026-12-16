@@ -1,0 +1,65 @@
+#!/bin/sh
+# Fail the build if the image would ship with no root password AND nothing in it that will ever set one.
+#
+#   sh scripts/check-root-password.sh <image-file | rootfs-dir>
+#
+# This reads the ARTIFACT - the file the build is about to publish - not the recipe. A check that read the recipe would pass
+# every image since the first-boot hook was added and miss every one before it, which is the state that matters.
+#
+# Why an empty field is not automatically a failure: these images ship /etc/shadow with root's field empty on purpose, and
+# /etc/uci-defaults/95-routerplus-product (image) or 96-routerplus-defaults (feed) sets the default password on the unit's
+# first boot. So the artifact is judged on the pair - the field AND whether a writer travels in the same image:
+#
+#   field has a hash            PASS   a real password is in the image
+#   field is '!' or '*'         PASS   deliberately locked, password login off; noted, not a fault
+#   field empty, writer present PASS   empty by design, set on first boot; names the writer
+#   field empty, no writer      FAIL   nothing in this image will ever set a password, and the box boots with 22 open
+#
+# Anything it cannot read is a FAIL, never a PASS: an unreadable artifact is not evidence of a good one.
+set -u
+TARGET="${1:-}"
+[ -n "$TARGET" ] || { echo "usage: sh $0 <image-file | rootfs-dir>"; exit 2; }
+
+fail() { echo "ROOT-PASSWORD CHECK FAILED: $*" >&2; exit 1; }
+note() { echo "root-password check: $*"; }
+
+WHAT=''
+if [ -d "$TARGET" ]; then
+  SHADOW=$(cat "$TARGET/etc/shadow" 2>/dev/null)
+  WRITERS=$(ls "$TARGET/etc/uci-defaults" 2>/dev/null)
+  WHAT="rootfs directory $TARGET"
+else
+  [ -f "$TARGET" ] || fail "$TARGET does not exist"
+  SHADOW=''; WRITERS=''
+  if command -v unsquashfs >/dev/null 2>&1; then
+    OFF=$(grep -abo 'hsqs' "$TARGET" 2>/dev/null | head -n 1 | cut -d: -f1)
+    if [ -n "${OFF:-}" ]; then
+      SHADOW=$(unsquashfs -o "$OFF" -cat "$TARGET" etc/shadow 2>/dev/null)
+      WRITERS=$(unsquashfs -o "$OFF" -ls "$TARGET" etc/uci-defaults 2>/dev/null)
+      [ -n "$SHADOW" ] && WHAT="squashfs at offset $OFF in $TARGET"
+    fi
+  fi
+  if [ -z "$WHAT" ] && command -v debugfs >/dev/null 2>&1; then
+    SHADOW=$(debugfs -R "cat /etc/shadow" "$TARGET" 2>/dev/null)
+    WRITERS=$(debugfs -R "ls -l /etc/uci-defaults" "$TARGET" 2>/dev/null)
+    [ -n "$SHADOW" ] && WHAT="ext4 filesystem in $TARGET"
+  fi
+  [ -n "$WHAT" ] || fail "could not read a root filesystem out of $TARGET (no unsquashfs, no debugfs, or an image neither can open). An artifact nobody can read is not a pass."
+fi
+
+[ -n "${SHADOW:-}" ] || fail "no /etc/shadow inside $WHAT: the image has no root account file at all"
+FIELD=$(printf '%s\n' "$SHADOW" | awk -F: '$1 == "root" { print $2; exit }')
+case "$FIELD" in
+  '')
+    case "${WRITERS:-}" in
+      *95-routerplus-product*) note "root field is empty in $WHAT and 95-routerplus-product travels in the image: empty by design, set on first boot"; exit 0 ;;
+      *96-routerplus-defaults*) note "root field is empty in $WHAT and 96-routerplus-defaults travels in the image: empty by design, set on first boot"; exit 0 ;;
+      *) fail "root field is EMPTY in $WHAT and no first-boot writer (95-routerplus-product / 96-routerplus-defaults) is in the image. This unit boots with no root password and the management ports open." ;;
+    esac ;;
+  '!'|'*'|'!'*|'*'*)
+    note "root field is locked ('$FIELD') in $WHAT: password login is off by design, noted rather than failed"
+    exit 0 ;;
+  *)
+    note "root field carries a hash in $WHAT: a real password is in the image"
+    exit 0 ;;
+esac

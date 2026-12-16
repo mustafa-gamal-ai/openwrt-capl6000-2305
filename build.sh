@@ -258,6 +258,16 @@ say "HBE header check (vendor web UI pair only: the Breed pair has no header by 
 python3 "$REPO_DIR/mkhbeimage.py" verify "$INITRAMFS" "$SYSUPGRADE" ||
 	fail "HBE header verification failed for one of the images"
 
+say "root password check (the artifact, not the recipe)"
+# The image ships /etc/shadow with root's field empty and the first-boot hook sets the default; a build whose image lost
+# the hook, or whose shadow carries something unexpected, is the state that puts a unit on the internet with no password.
+# So the check reads the root filesystem out of the image we are about to publish - not the recipe, which would pass every
+# image built since the hook was added and miss the ones before it - and fails the build rather than logging about it.
+for f in "$SYSUPGRADE" "$BREED_SYSUPGRADE"; do
+	sh "$REPO_DIR/scripts/check-root-password.sh" "$f" ||
+		fail "the produced image $f would ship without a root password (see the check above)"
+done
+
 say "Breed check (the Breed pair must be a bare uImage, with no HBE header)"
 # The two pairs are only useful if each carries what its own bootloader reads.
 # The header check above proves the LG pair has one; this proves the Breed pair
