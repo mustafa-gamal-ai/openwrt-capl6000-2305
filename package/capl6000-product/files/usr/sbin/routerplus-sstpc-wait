@@ -10,6 +10,16 @@
 # Every wait is bounded. A router with no NTP reachable still gets a tunnel,
 # which is what --cert-warn is for.
 #
+# WHY THE CERTIFICATE CHECK WARNS AND DOES NOT FAIL, in full, because the answer is not "for now":
+#   1. The clock, above. A unit whose clock never reaches NTP would never dial at all.
+#   2. The names do not agree. The concentrator's certificate names Router-Plus.mywire.org, and this client dials
+#      firstconnection.kozow.com (SERVER, below). A fail-closed check would reject EVERY unit in the field, not some of
+#      them, so warn-and-continue is the only option that does not break the fleet. When the certificate's name and the
+#      dialled name agree, fail-closed is the intended end state and --cert-warn should go - not before.
+#   3. Recorded here and NOT measured: the two names above are this project's own record, not a reading of the certificate
+#      on the concentrator (the same statement is in the RouterOS Stage 1, which sets verify-server-certificate=no to
+#      match this behaviour). Whoever verifies it should replace this paragraph with what the certificate actually says.
+#
 # The retry loop is here rather than left to procd's respawn because a unit can
 # be powered on with no uplink at all and get one ten minutes later. procd would
 # restart this script and it would sit out another blind 120 seconds; looping
